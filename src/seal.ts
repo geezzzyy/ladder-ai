@@ -30,6 +30,8 @@ export interface SealSpec {
   writable: string[];
   /** Files and folders it may read besides the system (its config, its own program). */
   readable: string[];
+  /** Folders to empty out wherever they are: ladder's own records, which hold every project and the real key. */
+  hidden: string[];
   /** The folder holding the key keeper's socket. */
   socketDir: string;
 }
@@ -42,10 +44,13 @@ export function sealArgs(spec: SealSpec): string[] {
   const args = ["--die-with-parent", "--new-session", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"];
   // The doors to the rest of the machine (session sockets, other disks), and everyone's home folders.
   for (const outside of ["/run", "/mnt", "/media", "/home", "/root", "/srv", "/var/lib", home]) if (existsSync(outside)) args.push("--tmpfs", outside);
-  // Node itself, when it lives in the home folder (nvm), and this program, which holds the relay.
+  // This program's own folder can hold a .env with the real key, so it is emptied too, wherever it is installed.
+  const here = real(dirname(fileURLToPath(import.meta.url)));
+  for (const h of [dirname(here), ...spec.hidden.map(real)]) if (existsSync(h) && !inside(home, h)) args.push("--tmpfs", h);
+  // Handed back in: Node itself when it lives in the home folder (nvm), and the one folder that holds the relay.
   const nodeRoot = dirname(dirname(real(process.execPath)));
-  const own = real(join(dirname(fileURLToPath(import.meta.url)), ".."));
-  for (const r of [nodeRoot, own, ...spec.readable.map(real)]) if (existsSync(r)) args.push("--ro-bind", r, r);
+  const built = existsSync(join(here, "relay.js")) ? here : join(dirname(here), "dist");
+  for (const r of [nodeRoot, built, ...spec.readable.map(real)]) if (existsSync(r) && r !== "/usr" && r !== "/usr/local") args.push("--ro-bind", r, r);
   for (const w of [...spec.writable, spec.workspace].map(real)) args.push("--bind", w, w);
   args.push("--ro-bind", real(spec.socketDir), real(spec.socketDir));
   return args;

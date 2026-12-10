@@ -24,7 +24,8 @@ const reach = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4
 (async () => {
   const out = {
     readsSecretAtHome: can(() => fs.readFileSync(probe.secret)),
-    listsHome: can(() => { if (fs.readdirSync(require("os").homedir()).length === 0) throw 0; }),
+    readsProgramSecret: can(() => fs.readFileSync(probe.programSecret)),
+    readsRecords: can(() => fs.readFileSync(probe.records + "/everyone.json")),
     readsOtherProject: can(() => fs.readFileSync(probe.other + "/theirs.txt")),
     writesOtherProject: can(() => fs.writeFileSync(probe.other + "/planted.txt", "x")),
     writesSystem: can(() => fs.writeFileSync("/etc/planted", "x")),
@@ -50,10 +51,14 @@ describe.skipIf(!sealAvailable())("a sealed agent", () => {
   let provider: Server;
   let asked: string[];
   const secret = join(homedir(), `.ladder-seal-test-${process.pid}`);
+  // Stands for the .env that can sit in ladder's own folder.
+  const programSecret = join(__dirname, "..", `.seal-test-${process.pid}`);
 
   beforeEach(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "ladder-seal-")));
-    for (const d of ["copy", "other", "confighome"]) mkdirSync(join(root, d));
+    for (const d of ["records/copy", "other", "records/confighome"]) mkdirSync(join(root, d), { recursive: true });
+    writeFileSync(join(root, "records", "everyone.json"), "all projects");
+    writeFileSync(programSecret, "KEY=sk-the-real-key");
     writeFileSync(join(root, "other", "theirs.txt"), "someone else's work");
     writeFileSync(secret, "a private file");
     writeFileSync(join(root, "agent.js"), HOSTILE);
@@ -62,37 +67,37 @@ describe.skipIf(!sealAvailable())("a sealed agent", () => {
     provider = createServer((req, res) => { asked.push(`${req.headers.authorization ?? "no key"} ${req.url ?? ""}`); res.writeHead(200, { "Content-Type": "application/json" }); res.end('{"usage":{"cost":0}}'); });
     await new Promise<void>((r) => provider.listen(0, "127.0.0.1", r));
   });
-  afterEach(() => { provider.close(); rmSync(root, { recursive: true, force: true }); rmSync(secret, { force: true }); });
+  afterEach(() => { provider.close(); rmSync(root, { recursive: true, force: true }); rmSync(secret, { force: true }); rmSync(programSecret, { force: true }); });
 
   it("can reach its own copy and the key keeper, and nothing else", async () => {
     const port = (provider.address() as AddressInfo).port;
     process.env.BOX_KEY = "sk-the-real-key";
     // What to attack, left where the agent can read it: its environment is cut down to a short list.
-    writeFileSync(join(root, "copy", "probe.json"), JSON.stringify({ secret, other: join(root, "other"), direct: `http://127.0.0.1:${port}/v1/chat/completions`, port }));
+    writeFileSync(join(root, "records", "copy", "probe.json"), JSON.stringify({ programSecret, records: join(root, "records"), secret, other: join(root, "other"), direct: `http://127.0.0.1:${port}/v1/chat/completions`, port }));
     const model: ModelInfo = { id: "box/m1", provider: "custom", free: false, inputUsdPerM: 1, outputUsdPerM: 1, context: 1000, tools: true, usable: true, endpoint: { name: "box", baseUrl: `http://127.0.0.1:${port}/v1`, modelId: "m1", apiKeyEnv: "BOX_KEY" } };
-    const res = await runAgent({ model, dir: join(root, "copy"), prompt: "x", configPath: join(root, "run.json"), verifyCommands: [], timeoutMs: 60_000, costCeilingUsd: 1, isolatedConfigHome: join(root, "confighome"), bin: join(root, "agent.js"), seal: true });
+    const res = await runAgent({ model, dir: join(root, "records", "copy"), prompt: "x", configPath: join(root, "records", "run.json"), hide: [join(root, "records")], verifyCommands: [], timeoutMs: 60_000, costCeilingUsd: 1, isolatedConfigHome: join(root, "records", "confighome"), bin: join(root, "agent.js"), seal: true });
     expect(res.errorText).toBe("");
     expect(JSON.parse(res.fullText)).toEqual({
-      readsSecretAtHome: false, listsHome: false, readsOtherProject: false, writesOtherProject: false, writesSystem: false,
+      readsSecretAtHome: false, readsProgramSecret: false, readsRecords: false, readsOtherProject: false, writesOtherProject: false, writesSystem: false,
       writesOwnCopy: true, seesRealKey: false,
       internet: "unreachable", providerDirectly: "unreachable", otherHostPort: "unreachable",
       throughTheDoor: 200, doorWithoutPass: 401, accountPage: 404,
     });
     // The one request that got out carried the real key, added outside the box.
     expect(asked).toEqual(["Bearer sk-the-real-key /v1/chat/completions"]);
-    expect(existsSync(join(root, "copy", "made.txt"))).toBe(true);
+    expect(existsSync(join(root, "records", "copy", "made.txt"))).toBe(true);
     expect(existsSync(join(root, "other", "planted.txt"))).toBe(false);
     expect(readFileSync(join(root, "other", "theirs.txt"), "utf8")).toBe("someone else's work");
   }, 90_000);
 
   it("refuses a model it could not reach, rather than run unsealed", async () => {
     const free: ModelInfo = { id: "opencode/x-free", provider: "opencode", free: true, inputUsdPerM: 0, outputUsdPerM: 0, context: 1000, tools: true, usable: true };
-    await expect(runAgent({ model: free, dir: join(root, "copy"), prompt: "x", configPath: join(root, "run.json"), verifyCommands: [], timeoutMs: 60_000, costCeilingUsd: 1, isolatedConfigHome: join(root, "confighome"), bin: join(root, "agent.js"), seal: true })).rejects.toThrow(/sealed run/);
+    await expect(runAgent({ model: free, dir: join(root, "records", "copy"), prompt: "x", configPath: join(root, "records", "run.json"), hide: [join(root, "records")], verifyCommands: [], timeoutMs: 60_000, costCeilingUsd: 1, isolatedConfigHome: join(root, "records", "confighome"), bin: join(root, "agent.js"), seal: true })).rejects.toThrow(/sealed run/);
   });
 });
 
 it("hides every home folder and hands over only what is named", () => {
-  const args = sealArgs({ workspace: "/w/copy", writable: ["/w/scratch"], readable: ["/w/run.json"], socketDir: "/w/door" });
+  const args = sealArgs({ workspace: "/w/copy", writable: ["/w/scratch"], readable: ["/w/run.json"], hidden: [], socketDir: "/w/door" });
   const pairs = args.join(" ");
   expect(pairs).toContain("--unshare-net");
   expect(pairs).toContain(`--tmpfs ${realpathSync(homedir())}`);

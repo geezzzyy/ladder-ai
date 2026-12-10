@@ -138,6 +138,8 @@ export interface AgentRun {
   onProgress?: (requests: number, costUsd: number) => void;
   /** Run the agent itself in a box with no network and no files but its copy (see seal.ts). Linux only. */
   seal?: boolean;
+  /** Sealed: folders the agent must not see at all (ladder's own records). */
+  hide?: string[];
 }
 
 export async function runAgent(run: AgentRun): Promise<AgentResult> {
@@ -206,7 +208,7 @@ async function runConfigured(run: AgentRun, socketDir?: string): Promise<AgentRe
 
   const plain = ["run", "--format", "json", "--auto", "-m", run.model.id, "--dir", run.dir, "--", run.prompt];
   const [bin, args] = socketDir === undefined ? [run.bin, plain]
-    : sealed({ workspace: run.dir, writable: [run.isolatedConfigHome], readable: [run.configPath, run.bin, ...(run.sandboxShell !== undefined ? [run.sandboxShell] : [])], socketDir }, join(socketDir, "k"), run.bin, plain);
+    : sealed({ workspace: run.dir, writable: [run.isolatedConfigHome], readable: [run.configPath, run.bin], hidden: run.hide ?? [], socketDir }, join(socketDir, "k"), run.bin, plain);
   const res = await runProc(bin, args, {
     cwd: run.dir,
     env,
