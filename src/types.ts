@@ -91,6 +91,8 @@ export interface Config {
    * "off": no confinement at all.
    */
   sandbox: "on" | "relaxed" | "off";
+  /** Seal the agent itself, for a machine that runs other people's requests (Linux only; see seal.ts). */
+  sealAgent?: boolean;
   /** Extra absolute paths that sandboxed checks may read. */
   sandboxAllowRead: string[];
   ladder: Tier[];

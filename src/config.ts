@@ -95,6 +95,7 @@ export function parseConfig(raw: unknown): Config {
     roundsPerModel: Math.max(1, num(raw, "roundsPerModel", "config")),
     modelsPerTier: raw.modelsPerTier === undefined ? 2 : Math.max(1, Math.floor(num(raw, "modelsPerTier", "config"))),
     sandbox,
+    ...(raw.sealAgent === true ? { sealAgent: true } : {}),
     sandboxAllowRead,
     ladder,
     endpoints: parseEndpoints(raw.endpoints),

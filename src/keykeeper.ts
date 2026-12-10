@@ -82,13 +82,24 @@ export class KeyKeeper {
   private server: Server | undefined;
   private port = 0;
 
-  /** Listens on this machine only. */
-  async start(): Promise<void> {
+  /** Where passes point. Set when the caller reaches this some other way than the address it listens on. */
+  private origin = "";
+
+  /**
+   * Listens on this machine only. Given a socket file, it listens there
+   * instead, for a sealed agent that has no network to reach an address on.
+   */
+  async start(socket?: { path: string; reachedAt: string }): Promise<void> {
     this.server = createServer((req, res) => {
       this.handle(req, res).catch(() => { if (!res.headersSent) this.say(res, 502, "The model service could not be reached."); else res.destroy(); });
     });
-    await new Promise<void>((done, fail) => { this.server?.once("error", fail); this.server?.listen(0, "127.0.0.1", done); });
-    this.port = (this.server.address() as AddressInfo).port;
+    await new Promise<void>((done, fail) => {
+      this.server?.once("error", fail);
+      if (socket) this.server?.listen(socket.path, done);
+      else this.server?.listen(0, "127.0.0.1", done);
+    });
+    if (socket) this.origin = socket.reachedAt;
+    else this.port = (this.server.address() as AddressInfo).port;
   }
 
   stop(): void {
@@ -102,7 +113,7 @@ export class KeyKeeper {
     const token = randomBytes(32).toString("base64url");
     const held: Held = { ...terms, upstream: terms.upstream.replace(/\/+$/, ""), token: Buffer.from(token), expires: Date.now() + terms.ttlMs, spent: 0, count: 0, open: 0 };
     this.passes.set(id, held);
-    return { baseUrl: `http://127.0.0.1:${this.port}/${id}`, token, spentUsd: () => held.spent, requests: () => held.count, revoke: () => { this.passes.delete(id); } };
+    return { baseUrl: `${this.origin || `http://127.0.0.1:${this.port}`}/${id}`, token, spentUsd: () => held.spent, requests: () => held.count, revoke: () => { this.passes.delete(id); } };
   }
 
   private say(res: ServerResponse, status: number, message: string): void {

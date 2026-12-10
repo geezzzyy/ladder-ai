@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { SavedResult } from "./engine.js";
-import { advance, Feeds, newTurn, settled } from "./feed.js";
+import { advance, Feeds, newTurn, settled, type FeedTurn } from "./feed.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
 import { findPicture, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
@@ -27,6 +27,8 @@ export interface ServeOptions {
   webRoot: string;
   projects: () => Record<string, ProjectConfig>;
   results: (project: string) => SavedResult[];
+  /** How many tasks may run at once; the rest wait in line. Left out: one. */
+  jobs?: number;
   /** Where each project's conversation is kept. Left out: kept only while running. */
   feedsDir?: string;
   /** Where pictures wait to be chosen from. Left out: there are none. */
@@ -78,11 +80,12 @@ function hostName(header: string | undefined): string {
   return (header.startsWith("[") ? header.slice(0, header.indexOf("]") + 1) : header.split(":")[0] ?? "").toLowerCase();
 }
 
-interface Run {
-  id: string;
+/** One message being worked on, or waiting its turn. `child` is set once it has started. */
+interface Job {
   project: string;
-  done: boolean;
-  child: ChildProcess;
+  args: string[];
+  turn: FeedTurn;
+  child?: ChildProcess;
 }
 
 const MAX_PREVIEWS = 200;
@@ -117,9 +120,50 @@ export function createLadderServer(opts: ServeOptions): Server {
   const everyAddress = opts.host === "0.0.0.0" || opts.host === "::";
   const fixedHosts = allowedHosts(opts.host);
   const hosts = (): Set<string> => (everyAddress ? allowedHosts(opts.host) : fixedHosts);
-  let run: Run | undefined;
   opts.onCode(code);
   const feeds = new Feeds(opts.feedsDir);
+
+  // One task per project at a time, and only so many at once: a model's work is heavy, and the machine is shared.
+  const jobs = new Map<string, Job>();
+  const waiting: Job[] = [];
+  const limit = Math.max(1, Math.floor(opts.jobs ?? 1));
+  const running = (): number => [...jobs.values()].filter((j) => j.child !== undefined).length;
+  const placeInLine = (): void => { waiting.forEach((j, i) => { j.turn.stage = i === 0 ? "Next in line" : `Waiting in line: ${i} ahead of you`; }); };
+
+  function begin(job: Job): void {
+    const { turn, project: name } = job;
+    turn.stage = "Starting";
+    const child = spawn(opts.cli.cmd, [...opts.cli.pre, ...job.args], { stdio: ["ignore", "pipe", "pipe"] });
+    job.child = child;
+    let rest = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const parts = (rest + chunk.toString("utf8")).split("\n");
+      rest = parts.pop() ?? "";
+      for (const line of parts) {
+        try {
+          const e = JSON.parse(line) as Record<string, unknown>;
+          if (typeof e.type !== "string" || settled(turn)) continue;
+          advance(turn, e, new Date(), typeof e.saved === "object" && e.saved !== null ? (publicResult(e.saved as SavedResult) as Record<string, unknown>) : undefined);
+          if (settled(turn)) feeds.save(name);
+        } catch {
+          // A stray non-JSON line (a tool's warning) is not an event.
+        }
+      }
+    });
+    child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2000); });
+    const finish = (failure?: string): void => {
+      if (jobs.get(name) !== job) return;
+      // The process ended without saying how: say so, so the app is not left waiting.
+      if (!settled(turn)) { advance(turn, { type: "error", message: failure ?? (stderr.trim().split("\n").pop() || "The run ended unexpectedly.") }, new Date()); feeds.save(name); }
+      jobs.delete(name);
+      const next = waiting.shift();
+      if (next) begin(next);
+      placeInLine();
+    };
+    child.on("error", (err) => finish(err.message));
+    child.on("close", () => finish());
+  }
 
   /**
    * Addresses handed out for previews. A previewed page has no session (see
@@ -242,7 +286,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       const status = await cliJson(["status", "--json", "--path", found[1].path]);
       const pending = Array.isArray(status.pending) ? (status.pending as SavedResult[]).map(publicResult) : [];
       const proj = publicProject(found[0], found[1]);
-      return send(res, 200, { ...status, project: proj, pending, busy: run !== undefined && !run.done });
+      return send(res, 200, { ...status, project: proj, pending, busy: false });
     }
     if (route === "GET /api/feed") {
       const found = project(url.searchParams.get("project"));
@@ -254,7 +298,7 @@ export function createLadderServer(opts: ServeOptions): Server {
         const now = id !== undefined ? saved.get(id) : undefined;
         return id === undefined ? t : { ...t, result: { ...t.result, state: now ? (now.applied ? "kept" : "waiting") : "gone" } };
       });
-      return send(res, 200, { turns, busy: run !== undefined && !run.done, working: run !== undefined && !run.done && run.project === found[0] });
+      return send(res, 200, { turns, busy: false, working: jobs.has(found[0]) });
     }
     if (route === "GET /api/versions") {
       const found = project(url.searchParams.get("project"));
@@ -297,7 +341,16 @@ export function createLadderServer(opts: ServeOptions): Server {
     const body = await readJson(req);
     const found = project(body.project);
     if (route === "POST /api/stop") {
-      if (run && !run.done) run.child.kill("SIGINT");
+      const job = typeof body.project === "string" ? jobs.get(body.project) : undefined;
+      if (job?.child) job.child.kill("SIGINT");
+      else if (job) {
+        // Still in line: nothing was started, so there is nothing to wait for.
+        waiting.splice(waiting.indexOf(job), 1);
+        advance(job.turn, { type: "result", passed: false, interrupted: true }, new Date());
+        jobs.delete(job.project);
+        feeds.save(job.project);
+        placeInLine();
+      }
       return send(res, 200, { ok: true });
     }
     if (route === "POST /api/new") {
@@ -309,7 +362,7 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (!found) return send(res, 404, { error: "No such project." });
 
     if (route === "POST /api/run") {
-      if (run && !run.done) return send(res, 409, { error: "A task is already running. Wait for it or stop it first." });
+      if (jobs.has(found[0])) return send(res, 409, { error: "This project is already being worked on. Wait for it or stop it first." });
       const mode = body.mode === "ask" || body.mode === "plan" || body.mode === "picture" ? body.mode : "run";
       const task = typeof body.task === "string" ? body.task.trim() : "";
       if (task.length === 0 || task.length > 20_000) return send(res, 400, { error: "Write what you want done (up to 20,000 characters)." });
@@ -318,37 +371,13 @@ export function createLadderServer(opts: ServeOptions): Server {
       const startTier = typeof body.startTier === "string" && NAME.test(body.startTier) ? body.startTier : undefined;
       // Arguments are passed as a list, never through a shell, and options sit where the task text cannot be mistaken for one.
       const args = [mode, "--json", ...(mode !== "picture" ? ["--thread", thread] : []), ...(mode === "run" && startTier !== undefined ? ["--start", startTier] : []), found[0], task, ...(mode === "run" && body.failingOk === true ? ["--failing-ok"] : []), ...(mode === "picture" && body.photo === true ? ["--photo"] : [])];
-      const child = spawn(opts.cli.cmd, [...opts.cli.pre, ...args], { stdio: ["ignore", "pipe", "pipe"] });
       const turn = newTurn(randomBytes(8).toString("hex"), mode, mode === "picture" && body.photo === true, task, new Date());
-      const mine: Run = { id: turn.id, project: found[0], done: false, child };
-      run = mine;
+      const job: Job = { project: found[0], args, turn };
+      jobs.set(found[0], job);
       feeds.add(found[0], turn);
-      let rest = "";
-      let stderr = "";
-      child.stdout?.on("data", (chunk: Buffer) => {
-        const parts = (rest + chunk.toString("utf8")).split("\n");
-        rest = parts.pop() ?? "";
-        for (const line of parts) {
-          try {
-            const e = JSON.parse(line) as Record<string, unknown>;
-            if (typeof e.type !== "string" || settled(turn)) continue;
-            advance(turn, e, new Date(), typeof e.saved === "object" && e.saved !== null ? (publicResult(e.saved as SavedResult) as Record<string, unknown>) : undefined);
-            if (settled(turn)) feeds.save(found[0]);
-          } catch {
-            // A stray non-JSON line (a tool's warning) is not an event.
-          }
-        }
-      });
-      child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2000); });
-      const finish = (failure?: string): void => {
-        if (mine.done) return;
-        // The process ended without saying how: say so, so the app is not left waiting.
-        if (!settled(turn)) { advance(turn, { type: "error", message: failure ?? (stderr.trim().split("\n").pop() || "The run ended unexpectedly.") }, new Date()); feeds.save(found[0]); }
-        mine.done = true;
-      };
-      child.on("error", (err) => finish(err.message));
-      child.on("close", () => finish());
-      return send(res, 200, { id: mine.id });
+      if (running() < limit) begin(job);
+      else { waiting.push(job); placeInLine(); }
+      return send(res, 200, { id: turn.id });
     }
 
     if (route === "POST /api/use-picture") {
@@ -363,7 +392,7 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (route === "POST /api/back") {
       const version = typeof body.version === "string" && /^[0-9a-f]{7,40}$/.test(body.version) ? body.version : undefined;
       if (version === undefined || found[1].managed !== true) return send(res, 400, { error: "Which version?" });
-      if (run && !run.done) return send(res, 409, { error: "Wait for the current task to finish first." });
+      if (jobs.has(found[0])) return send(res, 409, { error: "Wait for the current task to finish first." });
       return send(res, 200, await cliJson(["back", "--json", found[0], "--to", version]));
     }
 
@@ -424,6 +453,6 @@ export function createLadderServer(opts: ServeOptions): Server {
     res.end(content);
   });
   // Stopping the server stops the task it started; left alone it would go on spending with nothing showing it.
-  server.on("close", () => { if (run && !run.done) run.child.kill("SIGINT"); });
+  server.on("close", () => { for (const job of jobs.values()) job.child?.kill("SIGINT"); });
   return server;
 }

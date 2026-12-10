@@ -28,6 +28,11 @@ Your key stays out of reach:
 
 - The agent no longer holds your API key at all. It gets a pass good for one model, the task's budget and the run's time; a key keeper on your machine adds the real key as each request goes out, and offers nothing but asking that model.
 
+Towards running it for other people (early; Linux only):
+
+- `"sealAgent": true` in the config runs the agent itself in a box with no network, an empty home folder and no project but its working copy. Its one way out is a socket to the key keeper.
+- `ladder serve --jobs <n>` works on several projects at once; the rest wait in line and are told their place.
+
 Fixed:
 
 - `ladder pr` can be run again after the branch was pushed but the pull request could not be opened.

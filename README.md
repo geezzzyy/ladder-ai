@@ -295,6 +295,23 @@ What to know before using it:
 - A preview is cut off from the internet, and what it saves (localStorage) lasts only until it is closed.
 - Connecting an OpenRouter account, adding existing folders and opening pull requests are still done from the terminal or the editor panel.
 
+## Running it for other people (early)
+
+On your own computer the agent is trusted with your files and held back by its
+own rules. For requests from strangers that is not enough, so on Linux the
+agent itself can be sealed. Add `"sealAgent": true` to the config:
+
+- it runs in a box (bubblewrap) with no network, an empty home folder, and no
+  project but its working copy;
+- its only way out is a socket to the key keeper, which lets it ask the one
+  model it was given, within the task's budget, and nothing else;
+- models that need no key (OpenCode's built-in free ones) cannot be used
+  sealed, because they need the open internet.
+
+`ladder serve --jobs 3` lets three projects be worked on at once; others wait
+in line. Accounts, payments and per-person limits are not built yet, so do not
+put `ladder serve` on the public internet.
+
 ## The editor panel
 
 `extension/` is a VS Code extension (it also runs in Antigravity, Cursor and

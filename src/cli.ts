@@ -67,7 +67,8 @@ const HELP = `ladder — try coding tasks on the cheapest model first; move up o
   ladder doctor <project>                          confirm a project's checks pass on a clean copy
   ladder models [<project>]                        each model: free or its price, ready or why not; what is left today
   ladder stats                                     spend, free quota and pass rate per model
-  ladder serve [--port <n>] [--host <address>]     open the web app, for a phone or any browser (default: this computer only)
+  ladder serve [--port <n>] [--host <address>] [--jobs <n>]
+                                                   open the web app, for a phone or any browser (default: this computer only)
   ladder clean                                     delete leftover working copies
 
 <project> is a registered name, or "." when you are inside a registered project.
@@ -719,6 +720,7 @@ async function cmdServe(args: string[]): Promise<void> {
     webRoot: join(ROOT, "webapp"),
     picturesDir: PICTURES,
     feedsDir: join(PATHS.home, "feeds"),
+    jobs: Number(flag(args, "--jobs") ?? process.env.LADDER_JOBS ?? "1") || 1,
     projects: () => loadProjects(PATHS.projects),
     results: (project) => listResults(PATHS, project),
     sessionFile: join(PATHS.run, "web-sessions.json"),

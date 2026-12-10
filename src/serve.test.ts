@@ -12,6 +12,7 @@ const FAKE_CLI = `
 const [cmd] = process.argv.slice(2);
 const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 if (cmd === "status") say({ type: "status", pending: [], keySet: true });
+else if (cmd === "ask" && process.argv.includes("slow")) setTimeout(() => say({ type: "answer", text: "slow one done", answered: true, spentUsd: 0 }), 600);
 else if (cmd === "ask") { say({ type: "plan", candidates: [] }); say({ type: "answer", text: "argv=" + JSON.stringify(process.argv.slice(2)), answered: true, spentUsd: 0 }); }
 else if (cmd === "run") say({ type: "result", passed: true, spentUsd: 0, saved: { runId: "r1", project: "demo", task: "t", model: "m", costUsd: 0, seconds: 1, at: "now", files: [], alteredTests: [], alteredCheckConfig: [], applied: false, patchPath: "/secret/place/r1.patch" } });
 else if (cmd === "apply") say({ type: "applied", runId: "r1" });
@@ -22,6 +23,7 @@ let dir: string;
 let server: Server;
 let base: string;
 let codes: string[];
+let two = false;
 
 function start(): Promise<void> {
   const saved = { runId: "r1", project: "demo", patchPath: join(dir, "r1.patch") } as SavedResult;
@@ -29,7 +31,7 @@ function start(): Promise<void> {
     host: "127.0.0.1",
     cli: { cmd: process.execPath, pre: [join(dir, "cli.mjs")] },
     webRoot: dir,
-    projects: () => ({ demo: { path: dir, verify: ["npm test"], allowFree: false } }),
+    projects: () => ({ demo: { path: dir, verify: ["npm test"], allowFree: false }, ...(two ? { other: { path: dir, verify: ["npm test"], allowFree: false } } : {}) }),
     results: () => [saved],
     sessionFile: join(dir, "sessions.json"),
     feedsDir: join(dir, "feeds"),
@@ -63,9 +65,9 @@ async function pair(): Promise<string> {
 }
 
 interface Turn { mode: string; task: string; status: string; stage: string; text: string; result?: Record<string, unknown> }
-async function settledTurn(headers: Record<string, string>): Promise<Turn> {
+async function settledTurn(headers: Record<string, string>, project = "demo"): Promise<Turn> {
   for (let i = 0; i < 100; i++) {
-    const feed = (await (await fetch(`${base}/api/feed?project=demo`, { headers })).json()) as { turns: Turn[] };
+    const feed = (await (await fetch(`${base}/api/feed?project=${project}`, { headers })).json()) as { turns: Turn[] };
     const last = feed.turns[feed.turns.length - 1];
     if (last && last.status !== "working") return last;
     await new Promise((r) => setTimeout(r, 50));
@@ -174,6 +176,30 @@ describe("ladder serve", () => {
     expect((await fetch(`${base}/api/feed?project=nope`, { headers })).status).toBe(404);
     expect((await post("/api/unpair", {}, headers)).headers.get("set-cookie")).toContain("Max-Age=0");
     expect((await fetch(`${base}/api/feed?project=demo`, { headers })).status).toBe(401);
+  });
+
+  it("works on one task at a time, keeps the rest in line, and lets a waiting one be withdrawn", async () => {
+    await stop();
+    two = true;
+    await start();
+    try {
+      const headers = { Cookie: await pair() };
+      const last = async (project: string): Promise<Turn> => { const f = (await (await fetch(`${base}/api/feed?project=${project}`, { headers })).json()) as { turns: Turn[]; working: boolean }; const t = f.turns[f.turns.length - 1]; if (!t) throw new Error("no turn"); return t; };
+      expect((await post("/api/run", { project: "demo", mode: "ask", task: "slow" }, headers)).status).toBe(200);
+      expect((await post("/api/run", { project: "other", mode: "ask", task: "quick" }, headers)).status).toBe(200);
+      expect((await post("/api/run", { project: "demo", mode: "ask", task: "again" }, headers)).status).toBe(409);
+      expect(await last("other")).toMatchObject({ status: "working", stage: "Next in line" });
+      // Withdrawn before it started: it never runs, and says so.
+      await post("/api/stop", { project: "other" }, headers);
+      expect((await last("other")).status).toBe("stopped");
+      expect((await post("/api/run", { project: "other", mode: "ask", task: "quick again" }, headers)).status).toBe(200);
+      expect((await settledTurn(headers)).text).toBe("slow one done");
+      const after = await settledTurn(headers, "other");
+      expect(after).toMatchObject({ task: "quick again", status: "done" });
+      expect(after.text).toContain('"quick again"');
+    } finally {
+      two = false;
+    }
   });
 
   it("survives a request whose address cannot be parsed", async () => {

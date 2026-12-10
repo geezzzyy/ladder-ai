@@ -1,6 +1,8 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { KeyKeeper, type Pass } from "./keykeeper.js";
 import { baseEnv, runProc } from "./proc.js";
+import { RELAY_PORT, sealed } from "./seal.js";
 import type { ModelInfo, TokenUsage } from "./types.js";
 
 export interface AgentResult {
@@ -134,6 +136,8 @@ export interface AgentRun {
   /** Answer-only: the agent may read the copy but not edit it or run anything. */
   readOnly?: boolean;
   onProgress?: (requests: number, costUsd: number) => void;
+  /** Run the agent itself in a box with no network and no files but its copy (see seal.ts). Linux only. */
+  seal?: boolean;
 }
 
 export async function runAgent(run: AgentRun): Promise<AgentResult> {
@@ -142,12 +146,18 @@ export async function runAgent(run: AgentRun): Promise<AgentResult> {
   // into, or its code reads from the agent's files, the most that can leak is that pass.
   const keyVar = run.model.endpoint?.apiKeyEnv;
   const key = run.model.provider === "openrouter" ? process.env.OPENROUTER_API_KEY : keyVar !== undefined ? process.env[keyVar] : undefined;
+  if (!key && run.seal === true) throw new Error("a sealed run has no network, so it needs a model that is reached through a key; this one is not");
   if (!key) {
     writeFileSync(run.configPath, JSON.stringify(buildOpencodeConfig(run.verifyCommands, run.model, run.sandboxShell, run.readOnly === true), null, 2), { mode: 0o600 });
     return runConfigured(run);
   }
   const keeper = new KeyKeeper();
-  await keeper.start();
+  // Sealed, the agent cannot reach an address on this machine: the keeper listens on a socket file handed into its box.
+  const socketDir = `${run.configPath}.door`;
+  if (run.seal === true) {
+    mkdirSync(socketDir, { recursive: true, mode: 0o700 });
+    await keeper.start({ path: join(socketDir, "k"), reachedAt: `http://127.0.0.1:${RELAY_PORT}` });
+  } else await keeper.start();
   try {
     const pass = keeper.issue({
       upstream: run.model.endpoint?.baseUrl ?? `${OPENROUTER_URL}/api/v1`,
@@ -160,17 +170,19 @@ export async function runAgent(run: AgentRun): Promise<AgentResult> {
       inputUsdPerM: Number.isFinite(run.model.inputUsdPerM) ? run.model.inputUsdPerM : 0,
       outputUsdPerM: Number.isFinite(run.model.outputUsdPerM) ? run.model.outputUsdPerM : 0,
     });
-    writeFileSync(run.configPath, JSON.stringify(buildOpencodeConfig(run.verifyCommands, run.model, run.sandboxShell, run.readOnly === true, pass), null, 2), { mode: 0o600 });
-    return await runConfigured(run);
+    // Sealed, the agent's commands already run inside its box; the second sandbox is for the unsealed case.
+    writeFileSync(run.configPath, JSON.stringify(buildOpencodeConfig(run.verifyCommands, run.model, run.seal === true ? undefined : run.sandboxShell, run.readOnly === true, pass), null, 2), { mode: 0o600 });
+    return await runConfigured(run, run.seal === true ? socketDir : undefined);
   } finally {
     keeper.stop();
+    if (run.seal === true) rmSync(socketDir, { recursive: true, force: true });
   }
 }
 
 const OPENROUTER_URL = process.env.LADDER_OPENROUTER_URL ?? "https://openrouter.ai";
 const IDLE_MS = Number(process.env.LADDER_IDLE_MS) || 6 * 60_000;
 
-async function runConfigured(run: AgentRun): Promise<AgentResult> {
+async function runConfigured(run: AgentRun, socketDir?: string): Promise<AgentResult> {
   const env = baseEnv();
   env.OPENCODE_CONFIG = run.configPath;
   // Without this OpenCode would also load opencode.json and .opencode/ from the
@@ -192,7 +204,10 @@ async function runConfigured(run: AgentRun): Promise<AgentResult> {
   // For the budget cap take the higher figure; a cap should err towards stopping early.
   const cost = (): number => Math.max(reported, priceTokens(run.model, tokens));
 
-  const res = await runProc(run.bin, ["run", "--format", "json", "--auto", "-m", run.model.id, "--dir", run.dir, "--", run.prompt], {
+  const plain = ["run", "--format", "json", "--auto", "-m", run.model.id, "--dir", run.dir, "--", run.prompt];
+  const [bin, args] = socketDir === undefined ? [run.bin, plain]
+    : sealed({ workspace: run.dir, writable: [run.isolatedConfigHome], readable: [run.configPath, run.bin, ...(run.sandboxShell !== undefined ? [run.sandboxShell] : [])], socketDir }, join(socketDir, "k"), run.bin, plain);
+  const res = await runProc(bin, args, {
     cwd: run.dir,
     env,
     timeoutMs: run.timeoutMs,

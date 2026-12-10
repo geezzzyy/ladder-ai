@@ -524,7 +524,7 @@ async function runTaskReserved(input: TaskInput): Promise<TaskResult> {
           timeoutMs: config.attemptTimeoutMinutes * 60_000,
           costCeilingUsd: Math.max(0, remaining - rec.costUsd),
           bin: input.opencodeBin,
-          isolatedConfigHome: emptyConfigHome,
+          isolatedConfigHome: emptyConfigHome, ...(config.sealAgent === true ? { seal: true } : {}),
           ...(metered ? { requestCeiling: Math.max(1, freeCap - freeUsed) } : {}),
           ...(sandbox ? { sandboxShell: sandbox.shellPath } : {}),
           onProgress: (requests: number, cost: number) => emit({ type: "progress", index: i, model: cand.model.id, round, phase: "working", requests: rec.requests + requests, costUsd: rec.costUsd + cost }),
@@ -698,7 +698,7 @@ async function askQuestionReserved(input: TaskInput): Promise<AskResult> {
       await applyPriors(ws, priors, (text) => { log(text); emit({ type: "note", text }); });
       const res = await runAgent({
         model: cand.model, dir: ws.dir, prompt: input.prompt !== undefined ? input.prompt : input.readOnlyMode === "plan" ? buildPlanPrompt(question, priors.history) : buildAskPrompt(question, priors.history), configPath, verifyCommands: [], readOnly: true,
-        timeoutMs: config.attemptTimeoutMinutes * 60_000, costCeilingUsd: Math.max(0, remaining), bin: input.opencodeBin, isolatedConfigHome: emptyConfigHome,
+        timeoutMs: config.attemptTimeoutMinutes * 60_000, costCeilingUsd: Math.max(0, remaining), bin: input.opencodeBin, isolatedConfigHome: emptyConfigHome, ...(config.sealAgent === true ? { seal: true } : {}),
         ...(metered ? { requestCeiling: Math.max(1, freeCap - freeUsed) } : {}),
         onProgress: (requests: number, cost: number) => emit({ type: "progress", index: i, model: cand.model.id, round: 1, phase: "working", requests, costUsd: cost }),
       });
