@@ -1,0 +1,141 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
+import type { Config, Endpoint, ProjectConfig, Tier } from "./types.js";
+
+type Json = Record<string, unknown>;
+
+function isObject(v: unknown): v is Json {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function num(o: Json, key: string, where: string): number {
+  const v = o[key];
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+    throw new Error(`${where}.${key} must be a non-negative number`);
+  }
+  return v;
+}
+
+/** Zero would kill every run at once; a huge value overflows the timer and does the same. */
+function minutes(o: Json, key: string): number {
+  const v = num(o, key, "config");
+  if (v <= 0 || v > 24 * 60) throw new Error(`config.${key} must be more than 0 and at most 1440 (one day)`);
+  return v;
+}
+
+function strings(v: unknown, where: string): string[] {
+  if (!Array.isArray(v) || v.length === 0 || !v.every((s): s is string => typeof s === "string" && s.length > 0)) {
+    throw new Error(`${where} must be a non-empty list of strings`);
+  }
+  return v;
+}
+
+export function isLocalUrl(url: URL): boolean {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.hostname.endsWith(".localhost");
+}
+
+function parseEndpoints(raw: unknown): Endpoint[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error("config.endpoints must be a list");
+  const seen = new Set<string>();
+  return raw.map((e: unknown, i: number) => {
+    const where = `endpoints[${i}]`;
+    if (!isObject(e)) throw new Error(`${where} must be an object`);
+    // The name becomes a provider id and the first part of every model id.
+    if (typeof e.name !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(e.name)) throw new Error(`${where}.name must be lower-case letters, digits and dashes, starting with a letter`);
+    if (e.name === "opencode" || e.name === "openrouter") throw new Error(`${where}.name "${e.name}" is taken by a built-in provider`);
+    if (seen.has(e.name)) throw new Error(`${where}.name "${e.name}" is used twice`);
+    seen.add(e.name);
+    if (typeof e.baseUrl !== "string" || !URL.canParse(e.baseUrl)) throw new Error(`${where}.baseUrl must be a URL such as http://localhost:11434/v1`);
+    const url = new URL(e.baseUrl);
+    const local = isLocalUrl(url);
+    // Source code travels to this address, so off this machine it must be encrypted.
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new Error(`${where}.baseUrl must use https unless it is on this machine`);
+    if (e.apiKeyEnv !== undefined && (typeof e.apiKeyEnv !== "string" || !/^[A-Z_][A-Z0-9_]*$/.test(e.apiKeyEnv))) throw new Error(`${where}.apiKeyEnv must be the NAME of an environment variable, such as MY_SERVER_KEY, never the key itself`);
+    if (e.private !== undefined && typeof e.private !== "boolean") throw new Error(`${where}.private must be true or false`);
+    if (!Array.isArray(e.models) || e.models.length === 0) throw new Error(`${where}.models must list at least one model`);
+    const models = e.models.map((m: unknown, j: number) => {
+      const at = `${where}.models[${j}]`;
+      if (!isObject(m) || typeof m.id !== "string" || m.id.length === 0 || /\s/.test(m.id)) throw new Error(`${at}.id is required`);
+      return {
+        id: m.id,
+        inputUsdPerM: m.inputUsdPerM === undefined ? 0 : num(m, "inputUsdPerM", at),
+        outputUsdPerM: m.outputUsdPerM === undefined ? 0 : num(m, "outputUsdPerM", at),
+        context: m.context === undefined ? 0 : num(m, "context", at),
+      };
+    });
+    const endpoint: Endpoint = { name: e.name, baseUrl: e.baseUrl.replace(/\/+$/, ""), private: e.private ?? local, models };
+    if (typeof e.apiKeyEnv === "string") endpoint.apiKeyEnv = e.apiKeyEnv;
+    return endpoint;
+  });
+}
+
+/** Validates by hand: a bad config should fail loudly at start, not mid-run after money is spent. */
+export function parseConfig(raw: unknown): Config {
+  if (!isObject(raw)) throw new Error("config must be an object");
+  if (!isObject(raw.budget)) throw new Error("config.budget is required");
+  if (!Array.isArray(raw.ladder) || raw.ladder.length === 0) throw new Error("config.ladder must list at least one tier");
+
+  const ladder: Tier[] = raw.ladder.map((t: unknown, i: number) => {
+    if (!isObject(t) || typeof t.name !== "string") throw new Error(`ladder[${i}] needs a name`);
+    return { name: t.name, models: strings(t.models, `ladder[${i}].models`) };
+  });
+
+  const sandbox = raw.sandbox ?? "on";
+  if (sandbox !== "on" && sandbox !== "relaxed" && sandbox !== "off") throw new Error('config.sandbox must be "on", "relaxed" or "off"');
+  // An empty list is the normal case here, unlike the other lists in the config.
+  const allow = raw.sandboxAllowRead ?? [];
+  const sandboxAllowRead = Array.isArray(allow) && allow.length === 0 ? [] : strings(allow, "config.sandboxAllowRead");
+
+  return {
+    budget: { perTaskUsd: num(raw.budget, "perTaskUsd", "budget"), perDayUsd: num(raw.budget, "perDayUsd", "budget") },
+    openRouterFreeDailyRequests: num(raw, "openRouterFreeDailyRequests", "config"),
+    attemptTimeoutMinutes: minutes(raw, "attemptTimeoutMinutes"),
+    verifyTimeoutMinutes: minutes(raw, "verifyTimeoutMinutes"),
+    roundsPerModel: Math.max(1, num(raw, "roundsPerModel", "config")),
+    modelsPerTier: raw.modelsPerTier === undefined ? 2 : Math.max(1, Math.floor(num(raw, "modelsPerTier", "config"))),
+    sandbox,
+    sandboxAllowRead,
+    ladder,
+    endpoints: parseEndpoints(raw.endpoints),
+    ...(raw.photos !== undefined ? { photos: parsePhotos(raw.photos) } : {}),
+  };
+}
+
+function parsePhotos(raw: unknown): NonNullable<Config["photos"]> {
+  if (!isObject(raw) || typeof raw.model !== "string" || raw.model.length === 0) throw new Error("config.photos.model must name an OpenRouter image model");
+  return { model: raw.model, usdEach: num(raw, "usdEach", "config.photos") };
+}
+
+export function loadConfig(path: string): Config {
+  return parseConfig(JSON.parse(readFileSync(path, "utf8")) as unknown);
+}
+
+/** Validates the per-machine project registry (name → where it lives and how to check it). */
+export function parseProjects(raw: unknown): Record<string, ProjectConfig> {
+  if (!isObject(raw)) throw new Error("projects file must be an object");
+  const projects: Record<string, ProjectConfig> = {};
+  for (const [name, p] of Object.entries(raw)) {
+    if (!isObject(p) || typeof p.path !== "string") throw new Error(`projects.${name}.path is required`);
+    if (!isAbsolute(p.path)) throw new Error(`projects.${name}.path must be an absolute path`);
+    if (typeof p.allowFree !== "boolean") throw new Error(`projects.${name}.allowFree must be true or false`);
+    projects[name] = {
+      path: p.path,
+      verify: strings(p.verify, `projects.${name}.verify`),
+      allowFree: p.allowFree,
+      linkNodeModules: p.linkNodeModules === true,
+      ...(p.managed === true ? { managed: true } : {}),
+    };
+  }
+  return projects;
+}
+
+export function loadProjects(path: string): Record<string, ProjectConfig> {
+  if (!existsSync(path)) return {};
+  return parseProjects(JSON.parse(readFileSync(path, "utf8")) as unknown);
+}
+
+export function saveProjects(path: string, projects: Record<string, ProjectConfig>): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(projects, null, 2) + "\n");
+}

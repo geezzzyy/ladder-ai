@@ -1,0 +1,13 @@
+# Packages allowed to run their install scripts.
+# Two spellings: older pnpm reads the list, newer pnpm the map.
+onlyBuiltDependencies:
+  - esbuild
+  - keytar
+  - "@vscode/vsce-sign"
+allowBuilds:
+  esbuild: true
+  keytar: true
+  "@vscode/vsce-sign": true
+# pnpm 9 refuses this file without a package list; this one names only the folder itself.
+packages:
+  - "."

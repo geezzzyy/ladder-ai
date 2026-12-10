@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ladder AI: describe your website and watch it get built</title>
+  <meta name="description" content="Ladder AI turns a message into a working web page, shows it to you running, and keeps every version. It uses free and low-cost AI models. Open source.">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#15151b" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="index.html" aria-label="Ladder AI home">
+        <img src="icon.svg" alt="" width="28" height="28">
+        <span>Ladder AI</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <ul>
+          <li class="nav-wide"><a href="#how">How it works</a></li>
+          <li class="nav-wide"><a href="#cost">Cost</a></li>
+          <li><a href="#developers">Developers</a></li>
+          <li><a href="docs.html">Docs</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="cloth hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <h1 id="hero-title">Describe your website. Watch it get built.</h1>
+        <div>
+          <p>Say what you want in your own words. Ladder AI builds it, shows it to you working, and keeps every version so you can always go back.</p>
+          <a class="btn btn-primary" href="docs.html#install">Get started</a>
+          <small>Today Ladder AI runs on your own computer, and you can use it from your phone on the same Wi-Fi. A version that needs no computer is being built.</small>
+        </div>
+      </div>
+      <div class="scene">
+        <img class="shot-wide" src="site-food.webp" width="1280" height="860" alt="A food business's website with a menu, prices in naira and an order button, built with Ladder AI">
+        <img class="shot-phone" src="site-tailor.webp" width="390" height="780" alt="A tailor's website on a phone, built with Ladder AI">
+      </div>
+    </section>
+
+    <section class="band" id="how" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title">One message, then about four minutes</h2>
+        <ol class="story">
+          <li><figure>
+            <div class="pane"><p class="said">A page for a tailor in Lagos: what I sew, opening hours, and a button to message me on WhatsApp. Add a price calculator: pick a garment and fabric, see the price.</p></div>
+            <figcaption><b>You describe it</b>That is the whole message that made the tailor's site shown here.</figcaption>
+          </figure></li>
+          <li><figure>
+            <div class="pane pane-phone"><img src="site-tailor.webp" width="390" height="780" loading="lazy" alt="The finished tailor's site"></div>
+            <figcaption><b>You see it working</b>Tap every button in the preview. If something is wrong, say so and it is fixed.</figcaption>
+          </figure></li>
+          <li><figure>
+            <div class="pane"><div class="logos"><img src="logo-1.svg" width="120" height="120" loading="lazy" alt="A logo: scissors under the letter A, on a green badge"><img src="logo-2.svg" width="120" height="120" loading="lazy" alt="A logo: the letter A on an orange disc beside scissors"><img src="logo-3.svg" width="120" height="120" loading="lazy" alt="A logo: the letter A drawn in stitches"></div><p>“A small logo: a pair of scissors and the letter A”</p></div>
+            <figcaption><b>You make it yours</b>Ask for a logo, a colour, another page. Three drawings come back; tap the one you like.</figcaption>
+          </figure></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="band section-alt" aria-labelledby="app-title">
+      <div class="wrap split">
+        <div>
+          <h2 id="app-title">A conversation on one side, your site on the other</h2>
+          <ul class="points">
+            <li><b>Every version is kept</b>Undo the last change with one tap, or go back to any earlier version.</li>
+            <li><b>It does not make things up about you</b>Phone numbers, addresses and hours are left blank and listed for you to fill in.</li>
+            <li><b>It checks its own work</b>Each page is opened in a hidden browser first. A page that breaks goes back to be fixed before you see it.</li>
+          </ul>
+        </div>
+        <img class="app-shot" src="app.webp" width="1280" height="800" loading="lazy" alt="The Ladder AI app: a conversation on the left and a live preview of the site on the right">
+      </div>
+    </section>
+
+    <section class="band" id="cost" aria-labelledby="cost-title">
+      <div class="wrap">
+        <h2 id="cost-title">Built to cost little, and often nothing</h2>
+        <p class="lede">Ladder AI tries the cheapest AI model first and moves to a stronger one only when the result does not work.</p>
+        <ul class="facts">
+          <li><b>With free models</b><strong>₦0</strong><p>Both sites on this page, and the three logos, were made with a free model.</p></li>
+          <li><b>With a low-cost model</b><strong>about ₦10 to ₦40</strong><p>for a new page, and about ₦3 for a small change.</p></li>
+          <li><b>Photos</b><strong>about ₦15 each</strong><p>Drawings such as logos and icons can be free.</p></li>
+        </ul>
+        <p class="note">Ladder AI itself is free and open source. These are the model companies' own prices in December 2026, worked out from the sites we built, at about ₦1,390 to the dollar. Free models may keep what you send them and learn from it, so they are your choice for each project.</p>
+      </div>
+    </section>
+
+    <section class="band section-alt" id="developers" aria-labelledby="dev-title">
+      <div class="wrap split">
+        <div>
+          <h2 id="dev-title">Already write code?</h2>
+          <p class="lede">Ladder AI works on real projects too. A change counts only when your own tests pass on a sealed-off copy, and nothing touches your files until you apply it.</p>
+          <ul class="points">
+            <li><b>In your editor</b>A side panel for VS Code, Antigravity and editors built on them.</li>
+            <li><b>In your terminal</b>The same engine as one command.</li>
+            <li><b>Your own models</b>Add any server that speaks the OpenAI API, such as Ollama.</li>
+          </ul>
+          <p class="note"><a href="docs.html">Read the docs</a>, including what the sandbox does not protect against.</p>
+        </div>
+        <div class="term">
+          <div class="term-bar"><span>Terminal</span></div>
+          <pre tabindex="0" aria-label="Example commands" data-copy="ladder new &quot;Mama's Kitchen&quot;
+ladder run mama-s-kitchen &quot;A page for my food business, with a menu&quot;
+ladder run my-app &quot;Fix the failing payout test&quot;
+ladder serve"><code><span class="c"># Start from nothing but a name.</span>
+<span class="p">$ </span>ladder new "Mama's Kitchen"
+<span class="p">$ </span>ladder run mama-s-kitchen "A page for my food business, with a menu"
+
+<span class="c"># Or work on a project with tests. They decide.</span>
+<span class="p">$ </span>ladder run my-app "Fix the failing payout test"
+
+<span class="c"># Open the app in a browser, or on your phone.</span>
+<span class="p">$ </span>ladder serve</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" aria-labelledby="now-title">
+      <div class="wrap">
+        <h2 id="now-title">What works today, and what does not yet</h2>
+        <ul class="avail">
+          <li><span>Build and change web pages from a message, with a live preview and versions</span><span class="badge badge-now">Works today</span></li>
+          <li><span>Drawings and photos made to order</span><span class="badge badge-now">Works today</span></li>
+          <li><span>Use it from a phone, with a computer running it on the same Wi-Fi</span><span class="badge badge-now">Works today</span></li>
+          <li><span>Use it with no computer at all, and put your site online with one tap</span><span class="badge">Being built</span></li>
+          <li><span>Install without building from source</span><span class="badge">Coming soon</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="cloth closing">
+      <div class="wrap">
+        <h2>What will you build first?</h2>
+        <a class="btn btn-primary" href="docs.html#install">Get started</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Ladder AI is open source under the Apache 2.0 licence. The sites and logos shown are examples built with it; their details are made up.</p>
+      <nav aria-label="Footer">
+        <ul>
+          <li><a href="#how">How it works</a></li>
+          <li><a href="#cost">Cost</a></li>
+          <li><a href="docs.html">Docs</a></li>
+          <li><a href="docs.html#privacy">Privacy</a></li>
+          <li><a href="https://github.com/geezzzyy/ladder-ai">Source code</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

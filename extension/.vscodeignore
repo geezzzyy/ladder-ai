@@ -1,0 +1,12 @@
+src/**
+scripts/**
+node_modules/**
+tsconfig.json
+vitest.config.*
+media/dev-harness.html
+**/*.test.*
+**/*.map
+*.vsix
+pnpm-lock.yaml
+.gitignore
+pnpm-workspace.yaml

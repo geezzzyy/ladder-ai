@@ -1,0 +1,436 @@
+/*
+ * Ladder AI's web app. It draws what `ladder serve` tells it and reports what
+ * was tapped; the conversation, the projects and the work all stay on the
+ * machine running ladder. Nothing but the last project opened is kept in
+ * this browser, so a shared phone holds no one's work.
+ *
+ * Built for phones on slow connections: no libraries, nothing fetched from
+ * other sites, and a task keeps running while the page is closed.
+ *
+ * Every value from outside is escaped before it reaches innerHTML: file
+ * names, messages and model replies are untrusted text.
+ */
+(function () {
+  "use strict";
+  const app = document.getElementById("app");
+  const dlg = document.getElementById("dlg");
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+  const usd = (v) => (v === 0 ? "free" : "$" + v.toFixed(v < 0.1 ? 3 : 2));
+  const duration = (sec) => (sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`);
+  const md = (text) => window.ladderMarkdown(text);
+  /** Only a convenience, and browsers may refuse it (private windows, strict settings): never relied on. */
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* Not remembered; nothing else changes. */ } },
+  };
+
+  /** "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free" becomes "Nemotron 3 Ultra". */
+  function label(id) {
+    const last = id.split("/").pop().replace(/:free$|-free$/, "").replace(/-\d{4}$/, "");
+    return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
+  }
+
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "" };
+  const proj = () => s.projects.find((p) => p.name === s.project) || {};
+  const canPicture = () => !!(proj().preview && proj().managed);
+
+  async function call(method, path, body) {
+    const res = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== "/api/pair") { s.paired = false; render(); }
+    if (!res.ok) throw new Error(data.error || `The server answered ${res.status}.`);
+    return data;
+  }
+  const q = (extra) => `project=${encodeURIComponent(s.project)}${extra || ""}`;
+  const fail = (err) => { s.problem = err.message; render(); };
+
+  // ---------- keeping up with the server ----------
+  let timer = 0;
+  let wait = 1000;
+  async function sync() {
+    clearTimeout(timer);
+    if (!s.project || !s.paired) return;
+    const asked = s.project;
+    const was = s.working;
+    try {
+      const feed = await call("GET", `/api/feed?${q()}`);
+      if (asked !== s.project) return; // Another project was opened while this was on its way.
+      Object.assign(s, { turns: feed.turns, working: feed.working, busy: feed.busy, offline: false });
+      wait = 1000;
+      if (was && !feed.working) settledNow();
+    } catch (err) {
+      if (!s.paired) return;
+      s.offline = true;
+      wait = Math.min(wait * 2, 8000); // The task carries on at the other end; keep asking.
+    }
+    render();
+    if (s.working || s.offline) timer = setTimeout(sync, wait);
+  }
+
+  /** Something may have changed the project: show it as it now is. */
+  function settledNow() {
+    s.previewN += 1;
+    s.told = "";
+    if (s.tab === "versions") loadVersions();
+    call("GET", `/api/status?${q()}`).then((st) => { s.status = st; render(); }).catch(() => undefined);
+  }
+
+  async function loadVersions() {
+    try { s.versions = (await call("GET", `/api/versions?${q()}`)).versions; } catch (err) { s.versions = []; s.problem = err.message; }
+    render();
+  }
+
+  async function openProject(name) {
+    clearTimeout(timer);
+    Object.assign(s, { project: name, status: null, turns: [], working: false, versions: null, preview: "", told: "", problem: "", mode: "run", menu: false, tab: "preview" });
+    store.set("ladder:project", name);
+    render();
+    if (!name) return;
+    if (proj().preview) call("GET", `/api/preview?${q()}`).then((r) => { if (s.project === name) { s.preview = r.path; render(); } }).catch(fail);
+    call("GET", `/api/status?${q()}`).then((st) => { if (s.project === name) { s.status = st; render(); } }).catch(fail);
+    await sync();
+    const feed = $("feed");
+    if (feed) feed.scrollTop = feed.scrollHeight;
+  }
+
+  async function start() {
+    try {
+      s.paired = (await call("GET", "/api/me")).paired;
+      if (s.paired) {
+        s.projects = (await call("GET", "/api/projects")).projects;
+        const kept = store.get("ladder:project");
+        await openProject(s.projects.some((p) => p.name === kept) ? kept : (s.projects[0] || {}).name || "");
+      }
+    } catch (err) { s.problem = err.message; }
+    render();
+  }
+
+  // ---------- pieces ----------
+  const SUGGEST = {
+    page: ["A page for my food business, with a menu, prices in naira and a WhatsApp order button", "A page about me for job applications: my skills, my projects and how to reach me", "A study timer: 25 minutes of work, 5 minutes of rest, and a count for today"],
+    code: ["Give me a tour of this project: the main parts and how they fit together", "Find a small function that has no tests and add tests for it"],
+  };
+
+  function navHtml() {
+    const l = s.status && s.status.lineup;
+    return `<div class="nav"><div class="top"><span class="mark">${icon("ladder")}</span>Ladder AI</div>
+      <button class="row" data-act="new">${icon("plus")}<span>New project</span></button>
+      ${s.projects.length ? "<h2>Projects</h2>" : ""}
+      ${s.projects.map((p) => `<button class="row" data-act="open" data-p="${esc(p.name)}" aria-current="${p.name === s.project}"><span>${esc(p.name)}</span></button>`).join("")}
+      <div class="foot">
+        <button class="row" data-act="models"><span>Models and spending<small>${l ? `${l.ready} of ${l.total} models ready` : "Checking…"}</small></span></button>
+        <button class="row" data-act="signout"><span>Sign out of this device</span></button>
+      </div></div>`;
+  }
+
+  const sides = () => `<div class="seg phone-only" role="group" aria-label="Show">${[["chat", "", "Chat"], ["look", "preview", "Preview"], ...(proj().managed ? [["look", "versions", "Versions"]] : [])].map((x) => `<button data-act="side" data-s="${x[0]}" data-t="${x[1]}" aria-pressed="${s.side === x[0] && (x[0] === "chat" || s.tab === x[1])}">${x[2]}</button>`).join("")}</div>`;
+
+  function startForm() {
+    return `<form class="start" id="new-project">
+      <label>What is it called?<input type="text" id="np-title" maxlength="80" required autocomplete="off" placeholder="Mama's Kitchen"></label>
+      <label>What should it do?<textarea class="field" id="np-idea" rows="4" placeholder="A page for my food business, with a menu, prices and a WhatsApp button"></textarea></label>
+      <label class="check"><input type="checkbox" id="np-free" checked><span>Use free models<small>They cost nothing, but the companies running them may keep what you write and learn from it. Untick this for anything private.</small></span></label>
+      ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
+      <button class="btn main" type="submit" ${s.creating ? "disabled" : ""}>${s.creating ? "Starting…" : "Start building"}</button>
+    </form>`;
+  }
+
+  function resultHtml(t, last) {
+    const r = t.result;
+    const page = proj().preview;
+    const run = esc(r.runId);
+    const caution = (r.alteredTests || []).length || (r.alteredCheckConfig || []).length
+      ? `<p class="caution"><strong>Check this one carefully.</strong> It changed existing tests or the checks themselves: ${[...r.alteredTests, ...r.alteredCheckConfig].map(esc).join(", ")}</p>` : "";
+    const files = `<ul class="files">${r.files.map((f) => `<li><span>${esc(f.path)}</span><span><span class="plus">+${f.added}</span> <span class="minus">−${f.removed}</span></span></li>`).join("")}</ul>`;
+    if (r.state === "waiting") {
+      return `${caution}<div class="card">${files}<div class="acts"><button class="btn main" data-act="apply" data-run="${run}">${page ? "Keep it" : "Apply"}</button><button class="btn" data-act="diff" data-run="${run}">View changes</button><button class="btn quiet" data-act="discard" data-run="${run}">Discard</button></div></div>`;
+    }
+    if (r.state === "gone") return `<p class="soft">${proj().managed ? "This change was undone." : "No longer waiting: it was discarded, or a newer change replaced it."}</p>`;
+    if (!proj().managed) return `<div class="card">${files}<p class="soft">Applied to your project. The changes are uncommitted.${last ? ` <button class="btn quiet" data-act="undo" data-run="${run}">Undo</button>` : ""}</p></div>`;
+    const blanks = last && (r.blanks || []).length
+      ? `<form class="card blank" id="blanks"><p>Only you know these. Fill in what you can and I will add them.</p>${r.blanks.map((b, i) => `<label>${esc(b)}<input type="text" id="blank-${i}" data-name="${esc(b)}" autocomplete="off"></label>`).join("")}<button class="btn main">Add to my page</button></form>` : "";
+    return `<div class="card ver">${r.hasPicture ? `<span class="shot"><img src="/api/picture?${esc(q(`&run=${run}`))}" alt="" loading="lazy"></span>` : ""}<div><b>Saved as a new version</b><small>${duration(t.seconds)}</small></div>${last ? `<button class="btn" data-act="undo" data-run="${run}">Undo</button>` : ""}</div>${blanks}`;
+  }
+
+  function picturesHtml(t, i) {
+    const p = t.pictures;
+    const cells = Array.from({ length: p.count }, (_, k) => k + 1).map((n) => `<button data-act="pick" data-turn="${i}" data-n="${n}" aria-label="Picture ${n}${p.used[n] ? ", in your project" : ": use this one"}" ${p.used[n] ? "disabled" : ""}><img src="/api/option?${esc(q(`&id=${encodeURIComponent(p.id)}&n=${n}`))}" alt=""></button>`).join("");
+    const used = Object.keys(p.used).map((n) => `<div class="card ver"><div><b>Saved in your project</b><small>${esc(p.used[n])}</small></div><button class="btn" data-act="place" data-turn="${i}" data-n="${n}">Put it on the page</button></div>`).join("");
+    return `<div class="pics">${cells}</div>${used}`;
+  }
+
+  function turnHtml(t, i, all) {
+    const last = i === all.length - 1;
+    const kind = { ask: "Question", plan: "Plan", picture: t.photo ? "Photo" : "Drawing" }[t.mode];
+    let body;
+    if (t.status === "working") {
+      const slow = t.mode === "run" && proj().preview ? '<p class="soft">A new page takes two to five minutes. You can close this and come back.</p>' : "";
+      body = `<p class="work"><i></i><span>${esc(t.stage || "Working")}</span><span class="soft" id="elapsed"></span></p>${slow}`;
+    } else {
+      body = `<div class="text${t.status === "error" ? " error" : ""}">${t.status === "done" ? md(t.text) : `<p>${esc(t.text)}</p>`}</div>`;
+      if (t.result && t.status === "done") body += resultHtml(t, last);
+      if (t.pictures) body += picturesHtml(t, i);
+      if (t.mode === "plan" && t.status === "done" && last) body += '<button class="btn main" data-act="doplan">Carry out this plan</button>';
+      const tries = t.tries.map((x) => `<li>${esc(label(x.model))}: ${esc({ passed: "worked", answered: "answered", failed: "did not pass the checks", error: "the provider failed", timeout: "ran out of time", no_changes: "changed nothing", quota: "free allowance used up", over_budget: "stopped at the budget", interrupted: "stopped" }[x.outcome] || x.outcome)}, ${duration(x.seconds)}</li>`).join("");
+      const diff = t.result && t.result.state !== "waiting" && t.result.state !== "gone" ? `<button class="btn quiet" data-act="diff" data-run="${esc(t.result.runId)}">See what changed in the code</button>` : "";
+      if (tries || diff) body += `<details><summary>${duration(t.seconds)} · ${usd(t.spentUsd)}</summary><ul>${tries}</ul>${t.notes.map((n) => `<p>${esc(n)}</p>`).join("")}${diff}</details>`;
+    }
+    return `<div class="you">${kind ? `<small>${kind}</small>` : ""}${esc(t.task)}</div><div class="me">${body}</div>`;
+  }
+
+  function feedHtml() {
+    const top = (s.problem ? `<p class="banner error" role="alert">${esc(s.problem)} <button class="btn quiet" data-act="dismiss">Dismiss</button></p>` : "") + (s.offline ? '<p class="banner">Connection lost. Your work is safe and still running; reconnecting…</p>' : "");
+    if (s.projects.length === 0) return `${top}<div class="welcome"><h2>What do you want to build?</h2>${startForm()}</div>`;
+    if (s.turns.length > 0) return top + s.turns.map(turnHtml).join("");
+    const l = s.status && s.status.lineup;
+    const none = l && l.ready === 0 ? '<p class="banner">No model can run on this project yet. Open “Models and spending” to see why.</p>' : "";
+    return `${top}<div class="welcome"><h2>${proj().preview ? "What should we build?" : "What needs doing?"}</h2>${none}<div class="ideas">${SUGGEST[proj().preview ? "page" : "code"].map((x) => `<button class="btn" data-act="idea">${esc(x)}</button>`).join("")}</div></div>`;
+  }
+
+  function menuHtml() {
+    const st = s.status;
+    const noPhoto = !st ? "…" : !st.keySet ? "needs an OpenRouter account" : typeof st.creditUsd === "number" && st.creditUsd < st.photosUsd ? "needs OpenRouter credit" : "";
+    const item = (mode, photo, ic, text, small, off) => `<button type="button" class="row" role="menuitem" data-act="mode" data-m="${mode}" data-photo="${photo}" ${off ? "disabled" : ""}>${icon(ic)}<span>${text}<small>${small}</small></span></button>`;
+    return (canPicture() ? item("picture", "", "pen", "Make a drawing", "A logo, an icon or an illustration", false) + item("picture", "1", "pic", "Make a photo", noPhoto || `About ${usd(st.photosUsd)} for three`, !!noPhoto) : "")
+      + (proj().preview ? "" : item("plan", "", "list", "Plan it first", "See how it would be done; changes nothing", false))
+      + item("ask", "", "ask", "Ask a question", "Changes nothing", false);
+  }
+
+  function lookHtml() {
+    if (s.tab === "versions") {
+      if (!s.versions) return '<p class="soft">Loading…</p>';
+      const when = (at) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+      return `<ul class="list">${s.versions.map((v, i) => `<li><div>${esc(v.title)}<small>${i === 0 ? "This is your project now" : esc(when(v.at))}</small></div>${i === 0 ? "" : `<button class="btn" data-act="back" data-v="${esc(v.id)}" ${s.working ? "disabled" : ""}>Go back to this</button>`}</li>`).join("")}</ul>`;
+    }
+    return `<div class="frame ${s.device}"><iframe id="preview" title="Your project, working" sandbox="allow-scripts allow-forms allow-modals"></iframe></div>`;
+  }
+
+  // ---------- drawing ----------
+  /** What each part of the page was last drawn with, so that nothing is redrawn (or reloaded) without cause. */
+  const drawn = new Map();
+  function redraw(id, html) {
+    if (drawn.get(id) === html) return false;
+    const el = $(id);
+    const filled = [...el.querySelectorAll("input[id],textarea[id]")].map((f) => ({ id: f.id, value: f.value, checked: f.checked }));
+    const focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : "";
+    el.innerHTML = html;
+    drawn.set(id, html);
+    for (const f of filled) { const now = $(f.id); if (now) { now.value = f.value; now.checked = f.checked; } }
+    if (focus && $(focus)) $(focus).focus();
+    return true;
+  }
+
+  let shell = false;
+  function render() {
+    if (s.paired === null) { app.innerHTML = '<p class="pad soft">Connecting…</p>'; shell = false; return; }
+    if (!s.paired) {
+      shell = false;
+      drawn.clear();
+      if (dlg.open) dlg.close();
+      app.innerHTML = `<div class="pair"><form id="pair"><span class="mark">${icon("ladder")}</span><h1>Connect this device</h1>
+        <p class="soft">On the computer running Ladder AI, the terminal shows an 8-character code. Type it here.</p>
+        <label class="sr" for="code">Code</label><input type="text" id="code" autocomplete="one-time-code" autocapitalize="characters" maxlength="8" required>
+        ${s.pairError ? `<p class="error" role="alert">${esc(s.pairError)}</p>` : ""}
+        <button class="btn main" type="submit">Connect</button></form></div>`;
+      return;
+    }
+    if (!shell) {
+      app.innerHTML = `<div class="app" id="shell"><aside class="rail" id="rail"></aside>
+        <section class="chat"><header class="head"><button class="icon narrow" data-act="projects" aria-label="Projects and settings">${icon("menu")}</button><h1 id="title"></h1><span id="sides-a"></span></header>
+          <div class="feed" id="feed"></div><div class="sr" id="status" role="status"></div>
+          <form class="box" id="composer"><div id="chip"></div><label class="sr" for="input">Message</label><textarea id="input" rows="1"></textarea>
+            <div class="bar"><button type="button" class="icon" id="plus" data-act="menu" aria-label="Pictures, questions and more" aria-haspopup="menu">${icon("plus")}</button><div class="menu" id="menu" role="menu" hidden></div><button class="icon send" id="send" type="submit"></button></div></form>
+          <p class="fine" id="fine"></p></section>
+        <section class="look" id="look"><header class="head"><span id="sides-b"></span><div class="seg desk-only" id="tabs"></div><span class="grow"></span><span id="tools"></span></header>
+          <div class="told" id="told" hidden></div><div class="stage" id="stage"></div></section></div>`;
+      shell = true;
+      drawn.clear();
+    }
+    const p = proj();
+    const look = !!p.preview;
+    const el = $("shell");
+    el.dataset.look = look ? "yes" : "no";
+    el.dataset.side = look ? s.side : "chat";
+    redraw("rail", navHtml());
+    $("title").textContent = s.project || "Ladder AI";
+    redraw("sides-a", look ? sides() : "");
+    redraw("sides-b", sides());
+
+    const feed = $("feed");
+    const pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+    if (redraw("feed", feedHtml()) && pinned) feed.scrollTop = feed.scrollHeight;
+    const lastTurn = s.turns[s.turns.length - 1];
+    if ($("elapsed") && lastTurn) $("elapsed").textContent = duration(Math.max(0, Math.round((Date.now() - Date.parse(lastTurn.at)) / 1000)));
+    // Told to a screen reader when the stage changes, not on every tick.
+    const say = !lastTurn ? "" : lastTurn.status === "working" ? lastTurn.stage : lastTurn.status === "done" ? "Done." : lastTurn.text;
+    if ($("status").textContent !== say) $("status").textContent = say;
+
+    $("composer").hidden = $("fine").hidden = s.projects.length === 0;
+    if (s.mode === "picture" && !canPicture()) s.mode = "run";
+    const chip = { ask: "Question", plan: "Plan", picture: s.photo ? "Photo" : "Drawing" }[s.mode];
+    redraw("chip", chip ? `<span class="chip">${chip}<button type="button" class="icon" data-act="mode" data-m="run" aria-label="Back to making changes">${icon("x")}</button></span>` : "");
+    $("input").placeholder = { ask: "Ask about your project", plan: "Describe the task to plan", picture: "Describe the picture" }[s.mode] || (s.turns.length ? "Ask for a change" : "Describe what you want");
+    $("menu").hidden = !s.menu;
+    $("plus").setAttribute("aria-expanded", String(s.menu));
+    if (s.menu) redraw("menu", menuHtml());
+    const send = $("send");
+    send.innerHTML = s.working ? icon("stop") : icon("up");
+    send.setAttribute("aria-label", s.working ? "Stop" : "Send");
+    send.disabled = !s.working && (s.busy || $("input").value.trim().length === 0);
+    $("fine").textContent = s.busy && !s.working ? "Another project is being worked on. This one can start when it finishes." : p.preview ? "Check names, prices and phone numbers before you share your page." : p.verify ? `Checked by ${p.verify.join(", ")} before you see it.` : "";
+
+    if (!look) return;
+    redraw("tabs", [["preview", "Preview"], ...(p.managed ? [["versions", "Versions"]] : [])].map((x) => `<button data-act="tab" data-t="${x[0]}" aria-pressed="${s.tab === x[0]}">${x[1]}</button>`).join(""));
+    redraw("tools", s.tab === "preview" ? `<button class="icon desk-only" data-act="device" aria-label="Show it on a ${s.device === "phone" ? "computer" : "phone"}">${icon(s.device === "phone" ? "desk" : "phone")}</button><button class="icon" data-act="reload" aria-label="Start the preview again">${icon("again")}</button>` : "");
+    redraw("stage", lookHtml());
+    const frame = $("preview");
+    const want = s.preview ? `${s.preview}?v=${s.previewN}` : "";
+    if (frame && want && frame.dataset.src !== want) { frame.dataset.src = want; frame.src = want; }
+    $("told").hidden = !s.told || s.tab !== "preview";
+    redraw("told", s.told ? `<span>The page has a problem: ${esc(s.told)}</span><button class="btn" data-act="fix">Ask for a fix</button>` : "");
+  }
+
+  // ---------- dialogs: the browser's own, which hold the keyboard, close on Escape and hand focus back ----------
+  function show(title, body, cls) {
+    dlg.className = cls || "";
+    dlg.innerHTML = cls === "drawer" ? body : `<div class="dlg-head"><h2 id="dlg-title">${esc(title)}</h2><button class="icon" data-act="close" aria-label="Close">${icon("x")}</button></div><div class="dlg-body" id="dlg-body">${body}</div>`;
+    if (!dlg.open) dlg.showModal();
+  }
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+
+  function modelsHtml() {
+    const st = s.status;
+    if (!st) return '<p class="soft">Loading…</p>';
+    const rows = [];
+    if (st.freeQuota) rows.push(["Free requests left today", `${Math.max(0, st.freeQuota.limit - st.freeQuota.used)} of ${st.freeQuota.limit}`, "Resets at midnight UTC."]);
+    if (!st.keySet) rows.push(["OpenRouter", "Not connected", "Only models that need no account can run. To connect, run “ladder login” on the computer running Ladder AI."]);
+    else if (typeof st.creditUsd === "number") rows.push(["OpenRouter credit", st.creditUsd > 0 ? `$${st.creditUsd.toFixed(2)}` : "None", st.creditUsd > 0 ? "Paid models draw on this." : "Paid models cannot run until credit is added at openrouter.ai/credits."]);
+    rows.push(["Budget left today", `$${Math.max(0, st.dayBudgetUsd - st.spentTodayUsd).toFixed(2)} of $${st.dayBudgetUsd.toFixed(2)}`, "Your own safety limit."]);
+    const WHY = { needs_key: "needs an OpenRouter account", needs_credit: "needs OpenRouter credit", not_allowed: "free models are off for this project", quota: "free allowance used up today", budget: "over today's budget", gone: "no longer offered" };
+    const row = (m) => `<li data-k="${m.ready ? "ready" : "blocked"}"><span>${esc(label(m.id))}</span><span>${m.free ? "Free" : m.inputUsdPerM === null ? "" : `about ${usd(m.typicalTaskUsd)} a task`}</span><small>${m.ready ? (m.standby ? "Standing by" : "Ready") : esc(WHY[m.blocker] || "not available")}${m.attempts ? ` · worked ${m.passes} of ${m.attempts} times here` : ""}</small></li>`;
+    return `<dl class="today">${rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd><small>${esc(r[2])}</small>`).join("")}</dl>
+      <p class="soft">Ladder AI starts with the cheapest model and moves to a stronger one only if the result does not work.</p>
+      ${st.lineup ? st.lineup.tiers.map((t) => `<h3>${esc(t.name)}</h3><ul class="models">${t.models.map(row).join("")}</ul>`).join("") : ""}`;
+  }
+
+  // ---------- what the person does ----------
+  async function send(mode, task, photo) {
+    if (s.working) { call("POST", "/api/stop", { project: s.project }).catch(fail); return; }
+    if (!task || s.busy) return;
+    try {
+      await call("POST", "/api/run", { project: s.project, mode, task, photo: !!photo });
+      Object.assign(s, { mode: "run", menu: false, problem: "", side: "chat" });
+      await sync();
+      $("feed").scrollTop = $("feed").scrollHeight;
+    } catch (err) { fail(err); }
+  }
+
+  async function create() {
+    if (s.creating) return;
+    const title = $("np-title").value.trim();
+    const idea = $("np-idea").value.trim();
+    const allowFree = $("np-free").checked;
+    Object.assign(s, { creating: true, newError: "" });
+    drawNew();
+    try {
+      const made = await call("POST", "/api/new", { title, allowFree });
+      s.projects = (await call("GET", "/api/projects")).projects;
+      s.creating = false;
+      if (dlg.open) dlg.close();
+      await openProject(made.name);
+      if (idea) send("run", idea);
+    } catch (err) { Object.assign(s, { creating: false, newError: err.message }); drawNew(); }
+  }
+  /** The form lives in a dialog once there are projects, and in the page before that. */
+  function drawNew() {
+    if (dlg.open && $("new-project")) { const kept = [$("np-title").value, $("np-idea").value, $("np-free").checked]; $("dlg-body").innerHTML = startForm(); $("np-title").value = kept[0]; $("np-idea").value = kept[1]; $("np-free").checked = kept[2]; }
+    else render();
+  }
+
+  async function act(name, body) {
+    try { await call("POST", `/api/${name}`, Object.assign({ project: s.project }, body)); settledNow(); await sync(); }
+    catch (err) { drawn.clear(); fail(err); } // Drawn afresh, so that the button can be pressed again.
+  }
+
+  document.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (e.target.id === "pair") {
+      try { await call("POST", "/api/pair", { code: $("code").value }); s.pairError = ""; await start(); }
+      catch (err) { s.pairError = err.message; render(); }
+    } else if (e.target.id === "new-project") create();
+    else if (e.target.id === "blanks") {
+      const given = [...e.target.querySelectorAll("input")].filter((i) => i.value.trim()).map((i) => `${i.dataset.name}: ${i.value.trim()}`);
+      if (given.length) send("run", `Fill in these details on the page, replacing their placeholders: ${given.join("; ")}. Leave any other placeholder as it is.`);
+    } else if (e.target.id === "composer") {
+      const input = $("input");
+      const task = input.value.trim();
+      if (!s.working) { input.value = ""; input.style.height = "auto"; }
+      send(s.mode, task, s.mode === "picture" && s.photo);
+    }
+  });
+
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-act]");
+    if (!b) { if (s.menu) { s.menu = false; render(); } return; }
+    const d = b.dataset;
+    const turn = s.turns[Number(d.turn)];
+    const say = (text) => { s.mode = "run"; s.side = "chat"; render(); const i = $("input"); i.value = text; i.dispatchEvent(new Event("input", { bubbles: true })); i.focus(); };
+    switch (d.act) {
+      case "menu": s.menu = !s.menu; render(); return;
+      case "mode": Object.assign(s, { mode: d.m, photo: d.photo === "1", menu: false }); render(); $("input").focus(); return;
+      case "side": s.side = d.s; if (d.t) { s.tab = d.t; if (d.t === "versions") { s.versions = null; loadVersions(); } } render(); return;
+      case "tab": s.tab = d.t; if (s.tab === "versions") { s.versions = null; loadVersions(); } render(); return;
+      case "device": s.device = s.device === "phone" ? "wide" : "phone"; render(); return;
+      case "reload": s.previewN += 1; s.told = ""; render(); return;
+      case "dismiss": s.problem = ""; render(); return;
+      case "close": dlg.close(); return;
+      case "projects": show("", navHtml(), "drawer"); return;
+      case "open": if (dlg.open) dlg.close(); return openProject(d.p);
+      case "new": s.newError = ""; show("New project", startForm()); $("np-title").focus(); return;
+      case "models": show("Models and spending", modelsHtml()); return;
+      case "signout": try { await call("POST", "/api/unpair", {}); } catch (err) { /* Signed out here either way. */ } s.paired = false; render(); return;
+      case "idea": return say(b.textContent);
+      case "fix": return say(`The page shows this error: ${s.told}\nPlease fix it.`);
+      case "doplan": return send("run", "Carry out the plan you proposed above.");
+      case "place": return say(`Put the picture ${turn.pictures.used[d.n]} on the page where it fits best. It shows: ${turn.task}`);
+      case "pick": b.disabled = true; return act("use-picture", { id: turn.pictures.id, n: Number(d.n) });
+      case "apply": case "discard": case "undo": b.disabled = true; return act(d.act, { run: d.run });
+      case "back": b.disabled = true; await act("back", { version: d.v }); return loadVersions();
+      case "diff":
+        show("What changed", '<p class="soft">Loading…</p>');
+        try {
+          const patch = (await call("GET", `/api/diff?${q(`&run=${encodeURIComponent(d.run)}`)}`)).patch;
+          $("dlg-body").innerHTML = `<pre class="diff">${patch.split("\n").map((ln) => `<span class="${/^(\+\+\+|---|diff )/.test(ln) ? "h" : ln.startsWith("+") ? "a" : ln.startsWith("-") ? "d" : ""}">${esc(ln) || " "}</span>`).join("")}</pre>`;
+        } catch (err) { $("dlg-body").innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+    }
+  });
+
+  // With a keyboard, Enter sends and Shift+Enter starts a new line. On a touch screen Enter
+  // stays a new line, because there the Send button is under the thumb and Shift is not.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && s.menu) { s.menu = false; render(); $("plus").focus(); return; }
+    if (e.target.id !== "input" || e.key !== "Enter" || e.shiftKey || e.isComposing || matchMedia("(pointer: coarse)").matches) return;
+    e.preventDefault();
+    $("composer").requestSubmit();
+  });
+  document.addEventListener("input", (e) => {
+    if (e.target.id !== "input") return;
+    e.target.style.height = "auto";
+    e.target.style.height = Math.min(e.target.scrollHeight, 200) + "px";
+    $("send").disabled = !s.working && (s.busy || e.target.value.trim().length === 0);
+  });
+
+  // A previewed page says when something in it breaks. It is the page talking, so it is shown as words and nothing more.
+  window.addEventListener("message", (e) => {
+    const frame = $("preview");
+    if (!frame || e.source !== frame.contentWindow || !e.data || e.data.ladderPreview !== "error") return;
+    s.told = String(e.data.message).slice(0, 300);
+    render();
+  });
+
+  // Coming back to the tab (a phone waking up) is the moment to catch up.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && s.paired) sync(); });
+  start();
+})();

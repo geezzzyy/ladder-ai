@@ -1,0 +1,136 @@
+{
+  "name": "ladder-ai",
+  "displayName": "Ladder AI",
+  "description": "A coding agent that tries free and low-cost open models first, proves the result against your own tests, and changes nothing until you approve.",
+  "version": "0.5.0",
+  "publisher": "geezzzyy",
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Other"
+  ],
+  "keywords": [
+    "ai",
+    "coding agent",
+    "open source models",
+    "deepseek",
+    "qwen",
+    "kimi",
+    "openrouter",
+    "ollama",
+    "tests",
+    "agent"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ladder",
+          "title": "Ladder",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "ladder": [
+        {
+          "type": "webview",
+          "id": "ladder.panel",
+          "name": "Ladder"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "ladder.newTask",
+        "title": "Ladder: New Task",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ladder.stop",
+        "title": "Ladder: Stop Current Run",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "ladder.refresh",
+        "title": "Ladder: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ladder.connect",
+        "title": "Ladder: Connect OpenRouter"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "ladder.refresh",
+          "when": "view == ladder.panel",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "ladder.newTask",
+        "key": "ctrl+alt+shift+l",
+        "mac": "cmd+alt+l"
+      }
+    ],
+    "configuration": {
+      "title": "Ladder",
+      "properties": {
+        "ladder.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Leave empty to use the engine that ships with this extension. Set a path only to use a different build of the ladder command."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "vitest run",
+    "engine": "pnpm --dir .. run typecheck && pnpm --dir .. run build",
+    "vscode:prepublish": "pnpm engine && pnpm typecheck && pnpm build && pnpm bundle-cli",
+    "package": "vsce package --no-dependencies -o ladder.vsix",
+    "bundle-cli": "node scripts/bundle-cli.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "license": "Apache-2.0",
+  "homepage": "https://ladder-ai-three.vercel.app",
+  "galleryBanner": {
+    "color": "#101418",
+    "theme": "dark"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Ladder runs a project's own test commands, so it only works in folders you trust."
+    },
+    "virtualWorkspaces": false
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/geezzzyy/ladder-ai.git"
+  }
+}

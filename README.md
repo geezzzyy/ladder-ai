@@ -1,0 +1,331 @@
+# Ladder AI
+
+Sends a coding task to the cheapest model that might manage it, checks the
+result against the project's own tests, and moves up to a stronger model only
+when the tests fail. Built on [OpenCode](https://opencode.ai), which does the
+actual editing.
+
+Requires Node 22+, git and OpenCode (`npm i -g opencode-ai`), on macOS or Linux.
+Linux also needs bubblewrap (`sudo apt install bubblewrap`). On Windows, run it
+inside WSL.
+
+## Setup
+
+```bash
+pnpm install && pnpm build && npm link     # puts `ladder` on your PATH
+cp .env.example .env                       # then paste your OpenRouter key into .env
+ladder add ~/Projects/my-app               # register a project; its checks are detected
+ladder doctor my-app                       # confirm those checks pass on a clean copy
+ladder models                              # see which models are usable right now
+```
+
+Without an OpenRouter key, only OpenCode's built-in free models run. Never put
+a real key in `.env.example`: that file is committed.
+
+## Use
+
+```bash
+ladder run my-app "Add tests for src/lib/phone.ts"
+ladder run . "Tidy the date helpers"            # "." = the registered project you are in
+ladder run my-app "Fix the failing payout test" --failing-ok
+ladder run my-app "Rework the pricing engine" --start mid
+ladder plan my-app "Add rate limiting"           # see how it would do it first; changes nothing
+ladder apply my-app                             # apply the latest passing patch
+ladder undo my-app                              # take the last applied patch back out
+ladder restore my-app                           # bring back the last result you discarded
+ladder pr my-app                                # push it on a new branch and open a pull request (needs gh)
+ladder login                                    # connect your OpenRouter account in the browser
+ladder models my-app                            # each model: free or its price, ready or why not
+ladder stats                                    # spend, free quota, pass rate per model
+```
+
+### Starting from nothing
+
+```bash
+ladder new "Mama's Kitchen" --allow-free        # creates a web project in ~/ladder-projects
+ladder run mama-s-kitchen "A page for my food business, with a menu and a WhatsApp button"
+ladder add ~/old-site --init                    # or: a folder you have that is not in git
+```
+
+Neither needs tests or git. A project with no tests is checked by opening its
+pages in a hidden browser: an error, a missing file, a blank page or one that
+never finishes loading goes back to the model to fix. With no browser
+installed its files are read for mistakes instead, which catches less.
+`LADDER_BROWSER` names a browser to use, or `off`.
+
+Ladder AI keeps the history of a project it started. A change that works is
+kept at once as a save point, along with any edits of your own; `ladder undo`
+takes the last one back out, `ladder versions` lists them all, and
+`ladder back <project> --to <version>` returns to any of them. To choose where
+new projects go, set `LADDER_PROJECTS_DIR`.
+
+### Pictures
+
+```bash
+ladder picture mama-s-kitchen "A logo: a steaming pot"          # three drawings to choose from
+ladder picture mama-s-kitchen "A plate of jollof rice" --photo   # three photos, about 3 cents
+ladder use-picture mama-s-kitchen --id <id> --pick 2             # save one into pictures/
+```
+
+A drawing is an SVG written by the same models that write code, so it can be
+free, and it is tiny to download. Every drawing is checked piece by piece, and
+one containing anything but shapes and text is thrown away. A photo needs
+OpenRouter credit; what it will cost is checked against your budget first. To
+use another image model, set it in the config:
+
+```json
+"photos": { "model": "black-forest-labs/flux-3-image-klein", "usdEach": 0.009 }
+```
+
+`usdEach` is only for the budget check; what is recorded is what OpenRouter
+says it charged.
+
+### Questions and conversations
+
+```bash
+ladder ask my-app "Where is the checkout total calculated?"   # reads the code, changes nothing
+ladder run --thread pricing my-app "Add a bulk discount"      # start a conversation
+ladder ask --thread pricing my-app "What did you change?"     # it remembers, and sees the proposal
+ladder run --thread pricing my-app "Also cap it at 20%"       # builds on the earlier proposal
+```
+
+`ask` runs the agent with editing and the shell switched off. With `--thread`,
+each message is shown the earlier ones. A follow-up change starts from the
+proposal still waiting for review and replaces it with the two combined, so
+there is one result to review; if you had already applied the earlier one, the
+follow-up contains only the new work.
+
+A passing run saves a patch and prints what changed. Nothing is written to the
+project until you run `ladder apply`, which checks the patch applies cleanly
+first and leaves the changes uncommitted for you to review.
+
+Ctrl-C stops the agent, records what was spent and removes the working copy.
+
+## How it decides
+
+1. **Catalogue.** Prices and availability come from OpenRouter and OpenCode,
+   refreshed daily. `ladder models` shows each model as free or priced, and
+   ready or why not, and flags entries that are no longer offered. A model whose price is not a fixed
+   amount is never used, because it cannot be budgeted.
+2. **Baseline.** Before any model runs, the untouched commit must pass its own
+   checks (verified once per commit). If it does not, nothing is spent. Use
+   `--failing-ok` when repairing those checks is the task.
+3. **Ladder.** Tiers in the config run in order: free, cheap, mid, strong.
+   Inside a tier, the model with the best record on that project goes first.
+4. **Rounds.** Each model gets `roundsPerModel` tries. After a failed check it
+   is shown the failure output and asked to fix it, before the next model
+   starts on a fresh copy.
+5. **Limits.** A run is stopped at the next model response once it passes the
+   per-task or per-day budget, so it can overshoot by one response. OpenRouter's
+   free daily allowance is read from your account and enforced during the run.
+6. **Scoreboard.** Every attempt, including crashed and interrupted ones, is
+   appended to `~/.ladder/ledger.jsonl`. A model that passes fewer than 1 in 5
+   over at least 5 attempts on a project is benched there. Provider errors and
+   interruptions do not count against a model; timeouts and budget stops do.
+
+## Safety
+
+Each attempt works on a copy, and model-written code runs inside the operating system's
+sandbox.
+
+- **The copy.** Only the files of the project's last commit are copied, to
+  `~/.ladder/workspaces`. No git history, no `.git` folder, no untracked files
+  (which is where `.env` normally lives). Secret-looking files that are
+  committed (`.env*`, `.envrc`, `*.pem`, `*.key`) are left out too. Uncommitted
+  work is not included; `ladder` says so when there is any.
+- **The sandbox.** Every shell command the agent runs, and the checks
+  themselves, run inside the operating system's sandbox (`sandbox-exec` on
+  macOS, bubblewrap on Linux and WSL). Inside it:
+  - nothing is allowed unless the rules name it: on macOS that leaves out the
+    app launcher, background jobs, the keychain, the clipboard and other
+    programs' controls; on Linux the sandbox has its own process list and
+    cannot see `/run`, `/mnt` or `/media`;
+  - no network except the computer's own loopback, so checks can start a
+    server and talk to it. Ports that something was already listening on when
+    the run began (your database, a proxy) are closed on macOS; on Linux the
+    sandbox has a loopback of its own;
+  - no writes outside the copy and temp folders. Test-runner caches
+    (`node_modules/.vite` and the like) land in the copy, never in the real
+    project's installed dependencies;
+  - nothing under your home folder readable except the copy, the project's
+    `node_modules`, language toolchains and the package managers' own caches;
+  - `.env` files are unreadable: everywhere on macOS; on Linux, everywhere
+    under your home folder, the project and the copy;
+  - no new symbolic links in the copy, because the agent's file tools would
+    follow one out of it.
+
+  Your API key is given to the agent in a private file, never through its
+  environment, so commands the agent runs cannot read it.
+- **The agent's own tools** (read, edit, search) are restricted by OpenCode's
+  permission rules rather than the sandbox: no files outside the copy, no
+  `.env`, no web access, no sub-agents, shell limited to the project's check
+  commands. Project-level and global OpenCode config is switched off for these
+  runs so a file in the repository cannot loosen the rules, and your personal
+  `~/.claude/CLAUDE.md` is not sent. Two things would widen those rules, so
+  ladder closes both: a link in the copy that points outside it (committed
+  ones are left out; an attempt that makes one is thrown away), and a git
+  repository above `~/.ladder` (ladder refuses to run and says where to move
+  its folder).
+- **Gaming the checks.** A pass in which the model edited existing tests, test
+  scripts, runner config or snapshots is reported with a warning and does not
+  count towards that model's pass rate.
+- **Free models are opt-in per project** (`--allow-free`). Free endpoints may
+  log or train on what they are sent.
+
+### What this does not protect against
+
+- The agent process itself needs the network and your API key. Its file access
+  is limited by OpenCode's rules, not by the operating system. Use a key with a
+  spending limit.
+- On macOS, DNS lookups still work inside the sandbox, which is a slow
+  channel for leaking small amounts of data from the copy.
+- On macOS, code in the sandbox can read the command line and start-up
+  environment of your other running programs. Ladder keeps its own key out
+  of reach, but a token you exported in a shell that is still running a
+  program is visible. The Linux sandbox does not have this gap.
+- On macOS, a local service that starts listening after a run has begun is
+  reachable by that run.
+- On Linux, a `.env` file kept outside your home folder and the project
+  (under `/srv` or `/opt`, say) is not hidden by name.
+- `"sandbox": "relaxed"` goes back to the older rules, which allow
+  everything except what is named: the app launcher, the keychain and local
+  services are within reach again. It exists for projects whose checks need
+  something the strict rules refuse (a browser test, say).
+- `"sandbox": "off"` removes all of the sandbox protections, and then
+  dependencies loaded through the linked `node_modules` can read the real
+  project's `.env`. `ladder` refuses to run on a system with no sandbox unless
+  this is set explicitly.
+- Windows is supported only inside WSL, because Windows itself has no
+  equivalent sandbox.
+
+### When checks fail only inside the sandbox
+
+`ladder doctor` runs the checks sandboxed. "Operation not permitted" usually
+means they read something under your home folder: add that path to
+`sandboxAllowRead` in the config. Checks that need the internet or a real
+database cannot run here by design; give the project a check command that
+does not.
+
+## Privacy
+
+ladder sends nothing to its authors: no usage figures, no crash reports, no code.
+
+Your code and your prompts go only to the model providers on your ladder:
+
+- **OpenRouter**, when a model id starts with `openrouter/`, under your own account and its privacy settings.
+- **OpenCode's own service**, for the built-in models that need no account (`opencode/...`). That is a third party too.
+- **Your own endpoints**, if you configure any.
+
+Free models may log what they are sent or train on it. That is why they are off for a project until you allow them.
+
+Everything else stays on your computer, in `~/.ladder`: the list of projects, what each attempt cost, saved changes and conversations. The folder is readable only by you.
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## Files
+
+| Where | What |
+|---|---|
+| `ladder.config.json` | Default budget, tiers, timeouts. Copy to `~/.ladder/config.json` to override. |
+| `~/.ladder/projects.json` | Registered projects (`ladder add`, or edit by hand). |
+| `~/.ladder/ledger.jsonl` | Every attempt: model, outcome, cost, tokens. |
+| `~/.ladder/patches/` | Passing patches. |
+| `.env` or `~/.ladder/.env` | `OPENROUTER_API_KEY`. |
+
+Set `LADDER_HOME` to use a different folder than `~/.ladder`.
+
+## Your own models (custom endpoints)
+
+Any server that speaks the OpenAI chat API can be a rung on the ladder: Ollama
+or vLLM on your own machine, a box on the office network, or compute someone
+lends you. Add it to `~/.ladder/config.json` (copy `ladder.config.json` there
+first) and name its models in a tier:
+
+```json
+"endpoints": [
+  {
+    "name": "mybox",
+    "baseUrl": "http://localhost:11434/v1",
+    "models": [{ "id": "qwen3-coder" }]
+  },
+  {
+    "name": "lender",
+    "baseUrl": "https://gpu.example.com/v1",
+    "apiKeyEnv": "LENDER_KEY",
+    "private": false,
+    "models": [{ "id": "kimi-k3", "inputUsdPerM": 0.2, "outputUsdPerM": 0.8 }]
+  }
+],
+"ladder": [{ "name": "own", "models": ["mybox/qwen3-coder"] }, ...]
+```
+
+- `apiKeyEnv` is the *name* of an environment variable (put the key itself in
+  `~/.ladder/.env`). The key is never written to a config file and is removed
+  from the environment of commands the model runs.
+- `private` says whether you trust the operator with any project's code. It
+  defaults to true for a server on this machine and false for anything else.
+  A non-private endpoint is used only on projects registered with
+  `--allow-free`, the same rule as public free models.
+- Anything off this machine must use `https`.
+- Prices default to 0. Give real prices for a paid endpoint so the budget
+  limits apply to it.
+
+## The web app (early)
+
+`ladder serve` opens Ladder AI in a browser, laid out for a phone first. It is the same engine with the same rules: a change is tested on a copy first. In a project Ladder AI looks after, a change that works is then kept, with Undo; in any other project nothing reaches your files until you tap Apply.
+
+```sh
+ladder serve                    # this computer only: http://127.0.0.1:4477
+ladder serve --host 0.0.0.0     # also reachable from a phone on the same Wi-Fi
+```
+
+The terminal prints an 8-character pairing code. Type it into the page once and that browser stays connected for 30 days; each code works for one device, and a new one is printed after every use.
+
+What it does today: start a project from a description, watch it working beside the conversation, undo a change or go back to any version, ask for pictures, pick a project, Change / Plan / Ask, watch each model's progress, read the changes, Apply, Discard, Undo, and see which models are free, which are ready, and what is left for the day. A task keeps running if the phone sleeps or the connection drops; the page catches up when it comes back.
+
+What to know before using it:
+
+- The projects and the work stay on the computer running `ladder serve`. The page is only a remote control.
+- With `--host 0.0.0.0` the connection is **not encrypted**. Use it on a network you trust, never on public Wi-Fi.
+- One task runs at a time.
+- Conversations are kept on the computer running `ladder serve` (in `~/.ladder/feeds`), not in the browser. Each project has one conversation, shared by every paired device.
+- The preview shows plain web pages (HTML, CSS and JavaScript). Projects that need a build step or a server of their own cannot be previewed yet.
+- A preview is cut off from the internet, and what it saves (localStorage) lasts only until it is closed.
+- Connecting an OpenRouter account, adding existing folders and opening pull requests are still done from the terminal or the editor panel.
+
+## The editor panel
+
+`extension/` is a VS Code extension (it also runs in Antigravity, Cursor and
+Windsurf) that puts the same engine in a side panel: a Ladder icon in the
+activity bar, a conversation with **Change**, **Plan** and **Ask** modes, the
+models shown as rungs while they work, and Apply / View changes / Pull request
+/ Discard on each result. "View changes" opens the editor's own side-by-side
+diff. The packaged extension carries the engine inside it.
+
+```bash
+cd extension && pnpm install && pnpm run package
+code --install-extension ladder.vsix --force   # or your editor's own launcher in place of "code"
+```
+
+Then reload the editor window. Build the engine first (`pnpm build` in the
+repository root), because packaging copies it into the extension; every protection described under Safety applies
+unchanged. `extension/media/dev-harness.html` shows the panel in a browser
+with simulated runs, for working on its appearance.
+
+## Using OpenCode directly in the IDE
+
+The OpenCode extension works in Antigravity and VS Code: open its panel, or
+run `opencode` in the integrated terminal. That is separate from `ladder`: it
+uses whichever model you pick, edits your real files, and has none of the
+protections above. To use OpenRouter models there, run
+`opencode providers login` once.
+
+## Development
+
+```bash
+pnpm typecheck && pnpm test && pnpm build
+```
+
+The integration tests in `src/engine.test.ts` drive the whole engine with a
+fake agent, so they cost nothing and need no network. `src/router.ts` holds
+the routing decision as a pure function so it can later sit behind an API.

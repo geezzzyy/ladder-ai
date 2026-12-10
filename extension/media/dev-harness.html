@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ladder AI panel harness</title>
+<link rel="stylesheet" href="panel.css">
+<style>
+  /* Stand-ins for the editor's theme variables; the real panel gets these from the IDE. */
+  html[data-theme="dark"] { --vscode-foreground:#cccccc; --vscode-descriptionForeground:#9d9d9d; --vscode-sideBar-background:#181818; --vscode-editorWidget-background:#202020; --vscode-panel-border:#2b2b2b; --vscode-input-background:#313131; --vscode-input-foreground:#cccccc; --vscode-input-border:#3c3c3c; --vscode-input-placeholderForeground:#989898; --vscode-button-background:#0078d4; --vscode-button-foreground:#ffffff; --vscode-button-hoverBackground:#026ec1; --vscode-button-secondaryBackground:#313131; --vscode-button-secondaryForeground:#cccccc; --vscode-button-secondaryHoverBackground:#3c3c3c; --vscode-focusBorder:#0078d4; --vscode-list-hoverBackground:#2a2d2e; --vscode-charts-green:#89d185; --vscode-errorForeground:#f85149; --vscode-editorWarning-foreground:#cca700; --vscode-dropdown-background:#313131; --vscode-dropdown-foreground:#cccccc; --vscode-textCodeBlock-background:#2b2b2b; }
+  html[data-theme="light"] { --vscode-foreground:#3b3b3b; --vscode-descriptionForeground:#616161; --vscode-sideBar-background:#f8f8f8; --vscode-editorWidget-background:#ffffff; --vscode-panel-border:#e5e5e5; --vscode-input-background:#ffffff; --vscode-input-foreground:#3b3b3b; --vscode-input-border:#cecece; --vscode-input-placeholderForeground:#767676; --vscode-button-background:#005fb8; --vscode-button-foreground:#ffffff; --vscode-button-hoverBackground:#0258a8; --vscode-button-secondaryBackground:#e5e5e5; --vscode-button-secondaryForeground:#3b3b3b; --vscode-button-secondaryHoverBackground:#cccccc; --vscode-focusBorder:#005fb8; --vscode-list-hoverBackground:#f2f2f2; --vscode-charts-green:#388a34; --vscode-errorForeground:#c72e0f; --vscode-editorWarning-foreground:#8a6100; --vscode-dropdown-background:#ffffff; --vscode-dropdown-foreground:#3b3b3b; --vscode-textCodeBlock-background:#ededed; }
+  html { background: var(--vscode-sideBar-background); --vscode-font-family: -apple-system, BlinkMacSystemFont, sans-serif; --vscode-font-size: 13px; --vscode-editor-font-family: Menlo, monospace; }
+  #frame { width: var(--w, 340px); margin: 0 auto; border-left: 1px solid var(--vscode-panel-border); border-right: 1px solid var(--vscode-panel-border); }
+</style>
+</head>
+<body>
+<div id="frame"><div id="app"></div></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  document.documentElement.dataset.theme = q.get("theme") || "dark";
+  document.documentElement.style.setProperty("--w", (q.get("w") || "340") + "px");
+  window.sent = [];
+  window.acquireVsCodeApi = () => ({ postMessage: (m) => { window.sent.push(m); console.log("[intent]", JSON.stringify(m)); }, getState: () => null, setState: () => {} });
+
+  const file = (path, status, added, removed) => ({ path, status, added, removed });
+  const result = (runId, task, files, extra) => Object.assign({ runId, project: "my-app", projectPath: "/p", task, model: "opencode/deepseek-v4.1-flash-free", costUsd: 0, seconds: 90, at: "2026-12-10T07:00:00Z", files, alteredTests: [], alteredCheckConfig: [], patchPath: "/x.patch", afterDir: "/x/after", applied: false }, extra || {});
+  const rung = (label, model, state, o) => Object.assign({ model, label, tier: "free", free: true, estCostUsd: 0, state, round: 1, requests: 0, costUsd: 0, seconds: 0, detail: "" }, o || {});
+  const turn = (id, mode, task, status, o) => Object.assign({ id, mode, task, status, checkingBaseline: false, rungs: [], notes: [], spentUsd: 0, error: "", result: null, resultState: "pending", answer: "", answerModel: "" }, o || {});
+  const lm = (label, id, o) => Object.assign({ id, label, free: true, inputUsdPerM: 0, outputUsdPerM: 0, typicalTaskUsd: 0, ready: true, standby: false, blocker: "none", reason: "", attempts: 0, passes: 0 }, o || {});
+  const paid = (blocker, reason) => (blocker ? { ready: false, blocker, reason } : {});
+  const lineup = (o) => {
+    o = o || {};
+    const freeOff = o.freeOff ? { ready: false, blocker: "not_allowed", reason: "free models are not allowed on this project" } : {};
+    const tiers = [
+      { name: "free", models: [lm("DeepSeek V4.1 Flash", "opencode/deepseek-v4.1-flash-free", Object.assign({ attempts: 3, passes: 3 }, freeOff)), lm("Flint V1.1", "opencode/flint-v1.1-free", freeOff), lm("Hy4 Flash", "opencode/hy4-flash-free", Object.assign({ standby: true }, freeOff)), lm("Nemotron 3 Ultra", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", Object.assign({ standby: true }, freeOff, o.noKey ? paid("needs_key", "OPENROUTER_API_KEY is not set") : {}))] },
+      { name: "cheap", models: [lm("DeepSeek V4.1 Flash", "openrouter/deepseek/deepseek-v4.1-flash-1017", Object.assign({ free: false, inputUsdPerM: 0.04, outputUsdPerM: 0.25, typicalTaskUsd: 0.028 }, paid(o.paid, "your OpenRouter account has no credit left")))] },
+      { name: "mid", models: [lm("Qwen 3.8", "openrouter/qwen/qwen3.8-27b", Object.assign({ free: false, inputUsdPerM: 0.06, outputUsdPerM: 1.96, typicalTaskUsd: 0.069 }, paid(o.paid, "your OpenRouter account has no credit left")))] },
+      { name: "strong", models: [lm("Kimi K3.1 Pro", "openrouter/moonshotai/kimi-k3.1-pro", Object.assign({ free: false, inputUsdPerM: 0.25, outputUsdPerM: 8.1, typicalTaskUsd: 0.29 }, paid(o.paid, "your OpenRouter account has no credit left")))] },
+    ];
+    const all = tiers.flatMap((t) => t.models);
+    const firstReady = all.find((m) => m.ready && !m.standby);
+    return { tiers, ready: all.filter((m) => m.ready).length, total: all.length, first: firstReady ? firstReady.id : null };
+  };
+  const status = (o) => Object.assign({ perTaskUsd: 0.75, creditUsd: 4.2, lineup: lineup(),  project: { name: "my-app", path: "/p", allowFree: true, verify: ["npm test"] }, isGitRepo: true, keySet: true, sandbox: "on", spentTodayUsd: 0.014, dayBudgetUsd: 3, tiers: ["free", "cheap", "mid", "strong"], freeQuota: { used: 9, limit: 50 }, pending: [] }, o || {});
+  const ladder = (a, b, c) => [rung("DeepSeek V4.1 Flash", "opencode/deepseek-v4.1-flash-free", a.s, a), rung("Nemotron 3 Ultra", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", b.s, b), rung("Qwen 3.8", "openrouter/qwen/qwen3.8-27b", c.s, Object.assign({ free: false, estCostUsd: 0.07, tier: "mid" }, c))];
+  const r1 = result("r1", "Add tests for src/lib/phone.ts", [file("src/lib/phone.test.ts", "added", 64, 0)]);
+  const r2 = result("r2", "Also reject numbers with letters", [file("src/lib/phone.test.ts", "added", 71, 0), file("src/lib/phone.ts", "modified", 3, 1), file("src/features/onboarding/components/steps/phone-number-step-with-a-long-name.tsx", "modified", 12, 4)]);
+
+  const fixtures = {
+    welcome: { phase: "ready", folderName: "my-app", status: status(), turns: [], problem: "" },
+    running: { phase: "ready", folderName: "my-app", status: status(), problem: "", turns: [
+      turn("1", "change", "Add tests for src/lib/phone.ts", "running", { notes: ["2 uncommitted change(s) are NOT included; attempts start from the last commit."], rungs: ladder({ s: "failed", seconds: 61, detail: "Its changes did not pass the checks." }, { s: "working", requests: 7 }, { s: "waiting" }) }) ] },
+    passed: { phase: "ready", folderName: "my-app", status: status({ pending: [r1] }), problem: "", turns: [
+      turn("1", "change", "Add tests for src/lib/phone.ts", "passed", { result: r1, rungs: ladder({ s: "passed", seconds: 90 }, { s: "waiting" }, { s: "waiting" }) }) ] },
+    conversation: { phase: "ready", folderName: "my-app", status: status({ pending: [r2], freeQuota: { used: 43, limit: 50 } }), problem: "", turns: [
+      turn("1", "ask", "What does src/lib/phone.ts do?", "answered", { answer: "`src/lib/phone.ts` normalises Nigerian mobile numbers to E.164. `normalizeNigerianPhone` strips spaces and dashes, accepts `+234…`, `234…` and `0…` forms, and returns `null` for anything else.", rungs: [rung("DeepSeek V4.1 Flash", "opencode/deepseek-v4.1-flash-free", "passed", { seconds: 11 })] }),
+      turn("2", "change", "Add tests for it", "passed", { result: r1, resultState: "superseded", rungs: ladder({ s: "passed", seconds: 90 }, { s: "waiting" }, { s: "waiting" }) }),
+      turn("3", "change", "Also reject numbers with letters", "passed", { spentUsd: 0.021, result: Object.assign({}, r2, { alteredTests: ["src/lib/old.test.ts"] }), rungs: ladder({ s: "failed", seconds: 70, detail: "Its changes did not pass the checks." }, { s: "error", seconds: 3, detail: "The provider returned an error." }, { s: "passed", seconds: 48, costUsd: 0.021 }) }) ] },
+    failed: { phase: "ready", folderName: "my-app", status: status(), problem: "", turns: [
+      turn("1", "change", "Rewrite the pricing engine", "failed", { spentUsd: 0.41, rungs: ladder({ s: "failed", seconds: 200, detail: "Its changes did not pass the checks." }, { s: "failed", seconds: 240, detail: "It ran out of time." }, { s: "skipped", detail: "Skipped: not enough budget left." }) }),
+      turn("2", "change", "Fix the failing payout test", "error", { error: "the project fails its own checks before any change: `npm test` failed. Nothing was spent. If fixing that is the task, add --failing-ok." }) ] },
+    review: { phase: "ready", folderName: "my-app", status: status({ pending: [r1, r2] }), turns: [], problem: "" },
+    unregistered: { phase: "unregistered", folderName: "my-shop", status: status({ project: null }), turns: [], problem: "" },
+    plan: { phase: "ready", folderName: "my-app", status: status(), problem: "", turns: [
+      turn("1", "plan", "Add rate limiting to the booking endpoint", "answered", { answer: "1. Add a small limiter in `src/lib/rate-limit.ts` keyed by user id.\n2. Call it at the top of `createBooking` in `src/app/api/bookings/route.ts`.\n3. Add tests for the limit and the reset.\n\nTo decide first: should the limit be per user or per phone number?", rungs: [rung("DeepSeek V4.1 Flash", "opencode/deepseek-v4.1-flash-free", "passed", { seconds: 14 })] }) ] },
+    applied: { phase: "ready", folderName: "my-app", status: status(), problem: "", turns: [
+      turn("1", "change", "Add tests for src/lib/phone.ts", "passed", { result: r1, resultState: "applied", rungs: ladder({ s: "passed", seconds: 90 }, { s: "waiting" }, { s: "waiting" }) }),
+      turn("2", "change", "Also reject numbers with letters", "passed", { result: Object.assign({}, r2, { prUrl: "https://example.test/pr/12" }), rungs: ladder({ s: "passed", seconds: 80 }, { s: "waiting" }, { s: "waiting" }) }) ] },
+    longplan: { phase: "ready", folderName: "my-app", status: status(), problem: "", turns: [
+      turn("1", "plan", "Add rate limiting", "answered", { answer: "## Plan\n\n1. **Add a limiter** in `src/lib/rate-limit.ts`:\n   - keyed by user id\n   - five bookings a minute\n2. Call it first:\n   ```ts\n   const ok = await limit(user.id, { max: 5, perSeconds: 60 }); // a line far too long for the panel\n   if (!ok) return tooMany();\n   ```\n\n### Decide first\n\nPer user, or per **`phone`**? <img src=x onerror=document.title='XSS'>\n\n| a | b |\n|---|---|\n| 1 | 2 |" }) ] },
+    busy: { phase: "ready", folderName: "my-app", status: status({ pending: [r2] }), problem: "", busy: { r2: "apply" }, actionErrors: {}, turns: [
+      turn("1", "change", "Also reject numbers with letters", "passed", { result: r2, rungs: ladder({ s: "passed", seconds: 80 }, { s: "waiting" }, { s: "waiting" }) }) ] },
+    applyfailed: { phase: "ready", folderName: "my-app", status: status({ pending: [r2] }), problem: "", busy: {}, actionErrors: { r2: "the patch does not apply cleanly, so nothing was changed. The project has probably moved on since the run." }, turns: [
+      turn("1", "change", "Also reject numbers with letters", "passed", { result: r2, rungs: ladder({ s: "passed", seconds: 80 }, { s: "waiting" }, { s: "waiting" }) }) ] },
+    discarded: { phase: "ready", folderName: "my-app", status: status(), problem: "could not reach OpenRouter", turns: [
+      turn("1", "change", "Also reject numbers with letters", "passed", { result: r2, resultState: "discarded", rungs: ladder({ s: "passed", seconds: 80 }, { s: "waiting" }, { s: "waiting" }) }) ] },
+    showcase: { phase: "ready", folderName: "my-app", status: status({ project: { name: "my-app", path: "/p", allowFree: true, verify: ["npm test"] }, spentTodayUsd: 0.021, freeQuota: { used: 12, limit: 50 }, pending: [] }), problem: "", turns: [
+      turn("1", "change", "Add a bulk discount", "passed", { spentUsd: 0.021, result: result("s1", "Add a bulk discount", [file("src/pricing.ts", "modified", 18, 4), file("src/pricing.test.ts", "added", 42, 0)], { project: "my-app", seconds: 48 }), rungs: ladder({ s: "failed", seconds: 61, detail: "Its changes did not pass the checks." }, { s: "failed", seconds: 74, detail: "Its changes did not pass the checks." }, { s: "passed", seconds: 48, costUsd: 0.021 }) }) ] },
+    nokey: { phase: "ready", folderName: "my-app", status: status({ keySet: false, freeQuota: null }), turns: [], problem: "" },
+    noopencode: { phase: "no-opencode", folderName: "my-shop", status: null, turns: [], problem: "" },
+    nocredit: { phase: "ready", folderName: "my-app", status: status({ creditUsd: -0.001, lineup: lineup({ paid: "needs_credit" }) }), turns: [], problem: "", setupCheck: { state: "passed", seconds: 5 } },
+    blocked: { phase: "ready", folderName: "other-app", status: status({ project: { name: "other-app", path: "/p", allowFree: false, verify: ["npm test"] }, creditUsd: -0.001, lineup: lineup({ paid: "needs_credit", freeOff: true }) }), turns: [], problem: "", setupCheck: { state: "running" } },
+    checkfail: { phase: "ready", folderName: "my-app", status: status(), turns: [], problem: "", setupCheck: { state: "failed", command: "npm test", timedOut: false, output: "fatal: unable to access '/Users/you/.gitconfig': Operation not permitted\n\n Test Files  2 failed | 5 passed (7)" } },
+    nocli: { phase: "no-cli", folderName: "my-shop", status: null, turns: [], problem: "" },
+  };
+  window.show = (name) => window.postMessage({ type: "state", state: fixtures[name] }, "*");
+</script>
+<script src="markdown.js"></script>
+<script src="panel.js"></script>
+<script>window.show(q.get("f") || "welcome");</script>
+</body>
+</html>

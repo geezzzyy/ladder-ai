@@ -1,0 +1,40 @@
+{
+  "budget": {
+    "perTaskUsd": 0.75,
+    "perDayUsd": 3
+  },
+  "openRouterFreeDailyRequests": 50,
+  "attemptTimeoutMinutes": 15,
+  "verifyTimeoutMinutes": 25,
+  "roundsPerModel": 2,
+  "sandbox": "on",
+  "sandboxAllowRead": [],
+  "ladder": [
+    {
+      "name": "free",
+      "models": [
+        "opencode/*-free",
+        "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+        "openrouter/meta/muse-ember-1.1:free"
+      ]
+    },
+    {
+      "name": "cheap",
+      "models": [
+        "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      ]
+    },
+    {
+      "name": "mid",
+      "models": [
+        "openrouter/qwen/qwen3.8-27b"
+      ]
+    },
+    {
+      "name": "strong",
+      "models": [
+        "openrouter/moonshotai/kimi-k3.1-pro"
+      ]
+    }
+  ]
+}

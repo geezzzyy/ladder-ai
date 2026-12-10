@@ -1,0 +1,9 @@
+# Packages allowed to run their install scripts. esbuild fetches its own program that way.
+# Two spellings: older pnpm reads the list, newer pnpm the map.
+onlyBuiltDependencies:
+  - esbuild
+allowBuilds:
+  esbuild: true
+# pnpm 9 refuses this file without a package list; this one names only the folder itself.
+packages:
+  - "."

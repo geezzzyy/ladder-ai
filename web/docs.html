@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Docs: getting started and command reference | Ladder AI</title>
+  <meta name="description" content="Install ladder from source, register a project, run your first task, and look up every command, the safety model and its limits.">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#15151b" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="index.html" aria-label="Ladder AI home">
+        <img src="icon.svg" alt="" width="28" height="28">
+        <span>Ladder AI</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <ul>
+          <li class="nav-wide"><a href="index.html#how">How it works</a></li>
+          <li class="nav-wide"><a href="index.html#cost">Cost</a></li>
+          <li><a href="index.html#developers">Developers</a></li>
+          <li><a href="docs.html" aria-current="page">Docs</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="docs-head">
+      <div class="wrap">
+        <p class="eyebrow">Docs</p>
+        <h1>Getting started</h1>
+        <p class="lede">The command is <code>ladder</code>. Install it, register a project, run a task, and look up every command. ladder runs on macOS and Linux, and on Windows inside WSL, and is built from source.</p>
+      </div>
+    </div>
+
+    <div class="wrap docs-layout">
+      <nav class="toc" aria-labelledby="toc-title">
+        <h2 id="toc-title">On this page</h2>
+        <ol>
+          <li><a href="#requirements">Requirements</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#setup">Set up a project</a></li>
+          <li><a href="#use">Run a task</a></li>
+          <li><a href="#conversations">Questions and conversations</a></li>
+          <li><a href="#commands">Command reference</a></li>
+          <li><a href="#decides">How it decides</a></li>
+          <li><a href="#safety">Safety</a></li>
+          <li><a href="#privacy">Privacy</a></li>
+          <li><a href="#limits">Limits</a></li>
+          <li><a href="#files">Files</a></li>
+          <li><a href="#panel">The editor panel</a></li>
+        </ol>
+      </nav>
+
+      <article class="prose">
+
+        <section id="requirements" aria-labelledby="h-requirements">
+          <h2 id="h-requirements">Requirements</h2>
+          <ul>
+            <li><strong>macOS or Linux.</strong> Linux needs bubblewrap installed (<code>sudo apt install bubblewrap</code>). On Windows, run ladder inside WSL.</li>
+            <li><strong>Node 22 or newer</strong>, and <strong>git</strong>.</li>
+            <li><strong>OpenCode</strong>, the open-source coding agent that does the actual editing. ladder is built on it. Install it with <code>npm i -g opencode-ai</code>.</li>
+            <li><strong>An OpenRouter API key</strong>, if you want the paid rungs. Without one, only OpenCode's built-in free models run.</li>
+          </ul>
+        </section>
+
+        <section id="install" aria-labelledby="h-install">
+          <h2 id="h-install">Install</h2>
+          <p>ladder is not published to a package registry or an extension marketplace yet.</p>
+          <ul>
+            <li>From npm: <span class="badge">Coming soon</span></li>
+            <li>From Open VSX: <span class="badge">Coming soon</span></li>
+            <li>From the VS Code Marketplace: <span class="badge">Coming soon</span></li>
+          </ul>
+          <p>Until then, build it from source:</p>
+          <div class="term">
+            <div class="term-bar"><span>Terminal</span></div>
+            <pre tabindex="0" aria-label="Build ladder from source"><code>git clone https://github.com/geezzzyy/ladder-ai.git &amp;&amp; cd ladder-ai
+pnpm install &amp;&amp; pnpm build &amp;&amp; npm link     <span class="c"># puts `ladder` on your PATH</span>
+cp .env.example .env                       <span class="c"># then paste your OpenRouter key into .env</span></code></pre>
+          </div>
+          <p>Never put a real key in <code>.env.example</code>: that file is committed. Use a key with a spending limit.</p>
+        </section>
+
+        <section id="setup" aria-labelledby="h-setup">
+          <h2 id="h-setup">Set up a project</h2>
+          <p>Register each project once. ladder detects its checks (for example a test or typecheck script) and shows you what it found.</p>
+          <div class="term">
+            <div class="term-bar"><span>Terminal</span></div>
+            <pre tabindex="0" aria-label="Register and verify a project"><code>ladder add ~/Projects/my-app               <span class="c"># register a project; its checks are detected</span>
+ladder doctor my-app                       <span class="c"># confirm those checks pass on a clean copy</span>
+ladder models                              <span class="c"># see which models are usable right now</span></code></pre>
+          </div>
+          <p>Free models are off by default. To let a project use them, register it with <code>--allow-free</code>. Free endpoints may log or train on what they are sent.</p>
+        </section>
+
+        <section id="use" aria-labelledby="h-use">
+          <h2 id="h-use">Run a task</h2>
+          <div class="term">
+            <div class="term-bar"><span>Terminal</span></div>
+            <pre tabindex="0" aria-label="Run, apply and inspect"><code>ladder run my-app "Add tests for src/lib/phone.ts"
+ladder run . "Tidy the date helpers"            <span class="c"># "." = the registered project you are in</span>
+ladder run my-app "Fix the failing payout test" --failing-ok
+ladder run my-app "Rework the pricing engine" --start mid
+ladder apply my-app                             <span class="c"># apply the latest passing patch</span>
+ladder stats                                    <span class="c"># spend, free quota, pass rate per model</span></code></pre>
+          </div>
+          <p>A passing run saves a patch and prints what changed. Nothing is written to the project until you run <code>ladder apply</code>, which checks that the patch applies cleanly first and leaves the changes uncommitted for you to review.</p>
+          <p>Uncommitted work in your project is not included in the copy a model works on; ladder says so when there is any.</p>
+          <p><kbd>Ctrl</kbd>-<kbd>C</kbd> stops the agent, records what was spent and removes the working copy.</p>
+        </section>
+
+        <section id="conversations" aria-labelledby="h-conversations">
+          <h2 id="h-conversations">Questions and conversations</h2>
+          <div class="term">
+            <div class="term-bar"><span>Terminal</span></div>
+            <pre tabindex="0" aria-label="Ask questions and continue a thread"><code>ladder ask my-app "Where is the checkout total calculated?"   <span class="c"># reads the code, changes nothing</span>
+ladder run --thread pricing my-app "Add a bulk discount"      <span class="c"># start a conversation</span>
+ladder ask --thread pricing my-app "What did you change?"     <span class="c"># it remembers, and sees the proposal</span>
+ladder run --thread pricing my-app "Also cap it at 20%"       <span class="c"># builds on the earlier proposal</span></code></pre>
+          </div>
+          <p><code>ask</code> runs the agent with editing and the shell switched off. With <code>--thread</code>, each message is shown the earlier ones.</p>
+          <p>A follow-up change starts from the proposal still waiting for review and replaces it with the two combined, so there is one result to review. If you had already applied the earlier one, the follow-up contains only the new work.</p>
+        </section>
+
+        <section id="commands" aria-labelledby="h-commands">
+          <h2 id="h-commands">Command reference</h2>
+          <p><code>&lt;project&gt;</code> is a registered name, or <code>.</code> when you are inside a registered project.</p>
+          <dl class="cmds">
+            <div>
+              <dt><code>ladder run &lt;project&gt; "&lt;task&gt;" [--start &lt;tier&gt;] [--failing-ok]</code></dt>
+              <dd>Run a task and print a patch to review. <code>--start</code> begins at a higher tier. <code>--failing-ok</code> says the task is to fix checks that already fail.</dd>
+            </div>
+            <div>
+              <dt><code>ladder ask &lt;project&gt; "&lt;question&gt;"</code></dt>
+              <dd>Answer a question about the code. Changes nothing.</dd>
+            </div>
+            <div>
+              <dt><code>ladder plan &lt;project&gt; "&lt;task&gt;"</code></dt>
+              <dd>Propose how a task would be done. Changes nothing.</dd>
+            </div>
+            <div>
+              <dt><code>ladder apply &lt;project&gt; [--run &lt;id&gt;]</code></dt>
+              <dd>Apply the latest passing result to the project, or a specific run.</dd>
+            </div>
+            <div>
+              <dt><code>ladder undo &lt;project&gt; [--run &lt;id&gt;]</code></dt>
+              <dd>Take the last applied result back out of the project.</dd>
+            </div>
+            <div>
+              <dt><code>ladder pr &lt;project&gt; [--run &lt;id&gt;]</code></dt>
+              <dd>Open a pull request for a result. Needs the GitHub <code>gh</code> command.</dd>
+            </div>
+            <div>
+              <dt><code>ladder discard &lt;project&gt; --run &lt;id&gt;</code></dt>
+              <dd>Throw a saved result away. It is kept for a week in case you change your mind.</dd>
+            </div>
+            <div>
+              <dt><code>ladder restore &lt;project&gt; [--run &lt;id&gt;]</code></dt>
+              <dd>Bring back the last result you discarded, or a specific one.</dd>
+            </div>
+            <div>
+              <dt><code>ladder login [--limit &lt;usd&gt;]</code></dt>
+              <dd>Connect your OpenRouter account in the browser. <code>--limit</code> caps what the key may spend.</dd>
+            </div>
+            <div>
+              <dt><code>ladder logout</code></dt>
+              <dd>Forget the saved OpenRouter key.</dd>
+            </div>
+            <div>
+              <dt><code>ladder status [--path &lt;folder&gt;]</code></dt>
+              <dd>Project, spend and results waiting, for a folder.</dd>
+            </div>
+            <div>
+              <dt><code>ladder add &lt;path&gt; [--name &lt;n&gt;] [--allow-free]</code></dt>
+              <dd>Register a project and detect its checks. <code>--allow-free</code> lets it use free models.</dd>
+            </div>
+            <div>
+              <dt><code>ladder allow-free &lt;project&gt; [--off]</code></dt>
+              <dd>Let free models see this project's code, or stop them.</dd>
+            </div>
+            <div>
+              <dt><code>ladder remove &lt;project&gt;</code></dt>
+              <dd>Unregister a project.</dd>
+            </div>
+            <div>
+              <dt><code>ladder list</code></dt>
+              <dd>Show registered projects.</dd>
+            </div>
+            <div>
+              <dt><code>ladder doctor &lt;project&gt;</code></dt>
+              <dd>Confirm a project's checks pass on a clean copy, inside the sandbox.</dd>
+            </div>
+            <div>
+              <dt><code>ladder models [&lt;project&gt;]</code></dt>
+              <dd>Each model: free or its price, ready or why not, and what is left today. Flags entries that are no longer offered.</dd>
+            </div>
+            <div>
+              <dt><code>ladder serve [--port &lt;n&gt;] [--host &lt;address&gt;]</code></dt>
+              <dd>Open the web app, for a phone or any browser. Reachable from this computer only unless you pass <code>--host</code>.</dd>
+            </div>
+            <div>
+              <dt><code>ladder stats</code></dt>
+              <dd>Spend, free quota and pass rate per model.</dd>
+            </div>
+            <div>
+              <dt><code>ladder clean</code></dt>
+              <dd>Delete leftover working copies.</dd>
+            </div>
+          </dl>
+
+          <h3>Options</h3>
+          <p>These go straight after the command name, as in <code>ladder run --thread pricing my-app "..."</code>.</p>
+          <dl class="cmds">
+            <div>
+              <dt><code>--thread &lt;id&gt;</code></dt>
+              <dd>Continue a conversation: <code>run</code> and <code>ask</code> remember earlier messages and build on earlier results.</dd>
+            </div>
+            <div>
+              <dt><code>--json</code></dt>
+              <dd>Machine-readable output, one JSON object per line.</dd>
+            </div>
+            <div>
+              <dt><code>--config &lt;file&gt;</code></dt>
+              <dd>Use a specific config file.</dd>
+            </div>
+            <div>
+              <dt><code>--help</code>, <code>--version</code></dt>
+              <dd>Show the built-in help, or the version.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section id="decides" aria-labelledby="h-decides">
+          <h2 id="h-decides">How it decides</h2>
+          <ol>
+            <li><strong>Catalogue.</strong> Prices and availability come from OpenRouter and OpenCode, refreshed daily. A model whose price is not a fixed amount is never used, because it cannot be budgeted.</li>
+            <li><strong>Baseline.</strong> Before any model runs, the untouched commit must pass its own checks (verified once per commit). If it does not, nothing is spent. Use <code>--failing-ok</code> when repairing those checks is the task.</li>
+            <li><strong>Ladder.</strong> Tiers in the config run in order: free, cheap, mid, strong. Inside a tier, the model with the best record on that project goes first.</li>
+            <li><strong>Rounds.</strong> Each model gets <code>roundsPerModel</code> tries. After a failed check it is shown the failure output and asked to fix it, before the next model starts on a fresh copy.</li>
+            <li><strong>Limits.</strong> A run is stopped at the next model response once it passes the per-task or per-day budget, so it can overshoot by one response. OpenRouter's free daily allowance is read from your account and enforced during the run.</li>
+            <li><strong>Scoreboard.</strong> Every attempt, including crashed and interrupted ones, is appended to <code>~/.ladder/ledger.jsonl</code>. A model that passes fewer than 1 in 5 over at least 5 attempts on a project is benched there. Provider errors and interruptions do not count against a model; timeouts and budget stops do.</li>
+          </ol>
+        </section>
+
+        <section id="safety" aria-labelledby="h-safety">
+          <h2 id="h-safety">Safety</h2>
+          <p>Each attempt works on a copy, and model-written code runs inside the operating system's sandbox (sandbox-exec on macOS, bubblewrap on Linux).</p>
+          <ul>
+            <li><strong>The copy.</strong> Only the files of the project's last commit are copied, to <code>~/.ladder/workspaces</code>. No git history, no <code>.git</code> folder, no untracked files (which is where <code>.env</code> normally lives). Secret-looking files that are committed (<code>.env*</code>, <code>.envrc</code>, <code>*.pem</code>, <code>*.key</code>) are left out too.</li>
+            <li><strong>The sandbox.</strong> Every shell command the agent runs, and the checks themselves, run inside that sandbox. Nothing is allowed unless the rules name it. No network except the computer's own loopback, and on macOS not the ports something was already listening on when the run began (your database, a proxy). No writes outside the copy and temp folders; test-runner caches land in the copy, never in the real project's installed dependencies. Nothing under your home folder is readable except the copy, the project's <code>node_modules</code>, language toolchains and the package managers' own caches. <code>.env</code> files are unreadable: everywhere on macOS; on Linux, everywhere under your home folder, the project and the copy. Your API key is given to the agent in a private file, never through its environment, so commands the agent runs cannot read it.</li>
+            <li><strong>The agent's own tools</strong> (read, edit, search) are restricted by OpenCode's permission rules rather than the sandbox: no files outside the copy, no <code>.env</code>, no web access, no sub-agents, shell limited to the project's check commands. Project-level and global OpenCode config is switched off for these runs, so a file in the repository cannot loosen the rules.</li>
+            <li><strong>Gaming the checks.</strong> A pass in which the model edited existing tests, test scripts, runner config or snapshots is reported with a warning and does not count towards that model's pass rate.</li>
+            <li><strong>Free models are opt-in per project</strong> (<code>--allow-free</code>). Free endpoints may log or train on what they are sent.</li>
+          </ul>
+        </section>
+
+        <section id="privacy" aria-labelledby="h-privacy">
+          <h2 id="h-privacy">Privacy</h2>
+          <p>ladder sends nothing to its authors: no usage figures, no crash reports, no code.</p>
+          <p>Your code and your prompts go only to the model providers on your ladder: OpenRouter under your own account, OpenCode's own service for the built-in models that need no account, and any endpoint you add yourself. Free models may log what they are sent or train on it, which is why they are off for a project until you allow them.</p>
+          <p>Everything else stays on your computer, in <code>~/.ladder</code>: the list of projects, what each attempt cost, saved changes and conversations.</p>
+        </section>
+
+        <section id="limits" aria-labelledby="h-limits">
+          <h2 id="h-limits">Limits</h2>
+          <div class="callout">
+            <h3>What this does not protect against</h3>
+            <p>Read this before trusting ladder with a project that matters.</p>
+          </div>
+          <ul>
+            <li>The agent process itself needs the network and your API key. Its file access is limited by OpenCode's rules, not by the operating system. Use a key with a spending limit.</li>
+            <li>On macOS, DNS lookups still work inside the sandbox, which is a slow channel for leaking small amounts of data from the copy.</li>
+            <li>On Linux, a <code>.env</code> file kept outside your home folder and the project is not hidden by name.</li>
+            <li>On macOS, code in the sandbox can read the command line and start-up environment of your other running programs. ladder keeps its own key out of reach, but a token you exported in a shell that is still running a program is visible. The Linux sandbox does not have this gap.</li>
+            <li>On macOS, a local service that starts listening after a run has begun is reachable by that run.</li>
+            <li><code>"sandbox": "relaxed"</code> goes back to the older rules, which allow everything except what is named. It exists for projects whose checks need something the strict rules refuse, such as a browser test.</li>
+            <li><code>"sandbox": "off"</code> removes all of the sandbox protections, and then dependencies loaded through the linked <code>node_modules</code> can read the real project's <code>.env</code>. ladder refuses to run on a system with no sandbox unless this is set explicitly.</li>
+            <li>Windows is supported only inside WSL, because Windows itself has no equivalent sandbox.</li>
+          </ul>
+
+          <h3>When checks fail only inside the sandbox</h3>
+          <p><code>ladder doctor</code> runs the checks sandboxed. "Operation not permitted" usually means they read something under your home folder: add that path to <code>sandboxAllowRead</code> in the config.</p>
+          <p>Checks that need the internet or a real database cannot run here by design; give the project a check command that does not.</p>
+        </section>
+
+        <section id="files" aria-labelledby="h-files">
+          <h2 id="h-files">Files</h2>
+          <div class="table-wrap" role="region" aria-label="Files ladder uses" tabindex="0">
+            <table>
+              <thead>
+                <tr><th scope="col">Where</th><th scope="col">What</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>ladder.config.json</code></td><td>Default budget, tiers, timeouts. Copy to <code>~/.ladder/config.json</code> to override.</td></tr>
+                <tr><td><code>~/.ladder/projects.json</code></td><td>Registered projects (<code>ladder add</code>, or edit by hand).</td></tr>
+                <tr><td><code>~/.ladder/ledger.jsonl</code></td><td>Every attempt: model, outcome, cost, tokens.</td></tr>
+                <tr><td><code>~/.ladder/patches/</code></td><td>Passing patches.</td></tr>
+                <tr><td><code>.env</code> or <code>~/.ladder/.env</code></td><td><code>OPENROUTER_API_KEY</code>.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Set <code>LADDER_HOME</code> to use a different folder than <code>~/.ladder</code>.</p>
+        </section>
+
+        <section id="panel" aria-labelledby="h-panel">
+          <h2 id="h-panel">The editor panel</h2>
+          <p>The extension puts the same engine in a side panel: a Ladder icon in the activity bar, a conversation with <strong>Change</strong>, <strong>Plan</strong> and <strong>Ask</strong> modes, the models shown as rungs while they work, and Apply / View changes / Pull request / Discard on each result. "View changes" opens the editor's own side-by-side diff.</p>
+          <p>It runs in VS Code and Antigravity, and in other editors built on VS Code. Installing it from Open VSX or the VS Code Marketplace is <span class="badge">Coming soon</span>; for now, package it from the <code>extension</code> folder of the source:</p>
+          <div class="term">
+            <div class="term-bar"><span>Terminal</span></div>
+            <pre tabindex="0" aria-label="Package and install the extension"><code>cd extension &amp;&amp; pnpm install &amp;&amp; pnpm run package
+<span class="c"># Antigravity:</span>
+"/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide" --install-extension ladder.vsix --force</code></pre>
+          </div>
+          <p>Other editors built on VS Code take the same <code>--install-extension ladder.vsix</code> argument on their own command-line launcher. Then reload the editor window.</p>
+          <p>The packaged extension carries the engine inside it, so nothing else needs installing besides Node.js and OpenCode. Every protection described under <a href="#safety">Safety</a> applies unchanged. To use a different copy of the engine, set its location in the extension's <code>ladder.cliPath</code> setting.</p>
+        </section>
+
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>ladder is open source under the Apache 2.0 licence. Runs on macOS, Linux and Windows (through WSL).</p>
+      <nav aria-label="Footer">
+        <ul>
+          <li><a href="index.html">Home</a></li>
+          <li><a href="index.html#how">How it works</a></li>
+          <li><a href="index.html#cost">Cost</a></li>
+          <li><a href="docs.html">Docs</a></li>
+          <li><a href="https://github.com/geezzzyy/ladder-ai">Source code</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
