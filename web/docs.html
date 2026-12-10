@@ -276,7 +276,7 @@ ladder run --thread pricing my-app "Also cap it at 20%"       <span class="c"># 
             <p>Read this before trusting ladder with a project that matters.</p>
           </div>
           <ul>
-            <li>The agent process itself needs the network and your API key. Its file access is limited by OpenCode's rules, not by the operating system. Use a key with a spending limit.</li>
+            <li>The agent process itself needs the network. It holds only a temporary pass, not your API key, but its file access is limited by OpenCode's rules, not by the operating system. Use a key with a spending limit.</li>
             <li>On macOS, DNS lookups still work inside the sandbox, which is a slow channel for leaking small amounts of data from the copy.</li>
             <li>On Linux, a <code>.env</code> file kept outside your home folder and the project is not hidden by name.</li>
             <li>On macOS, code in the sandbox can read the command line and start-up environment of your other running programs. ladder keeps its own key out of reach, but a token you exported in a shell that is still running a program is visible. The Linux sandbox does not have this gap.</li>

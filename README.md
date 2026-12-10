@@ -154,8 +154,9 @@ sandbox.
   - no new symbolic links in the copy, because the agent's file tools would
     follow one out of it.
 
-  Your API key is given to the agent in a private file, never through its
-  environment, so commands the agent runs cannot read it.
+  The agent never holds your API key. It gets a pass that works for one
+  model, up to the task's budget, until the run ends; a key keeper on your
+  machine adds the real key as each request goes out.
 - **The agent's own tools** (read, edit, search) are restricted by OpenCode's
   permission rules rather than the sandbox: no files outside the copy, no
   `.env`, no web access, no sub-agents, shell limited to the project's check
@@ -174,7 +175,8 @@ sandbox.
 
 ### What this does not protect against
 
-- The agent process itself needs the network and your API key. Its file access
+- The agent process itself needs the network. It holds only a temporary pass,
+  not your API key, but its file access
   is limited by OpenCode's rules, not by the operating system. Use a key with a
   spending limit.
 - On macOS, DNS lookups still work inside the sandbox, which is a slow

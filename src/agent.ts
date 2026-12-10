@@ -1,4 +1,5 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
+import { KeyKeeper, type Pass } from "./keykeeper.js";
 import { baseEnv, runProc } from "./proc.js";
 import type { ModelInfo, TokenUsage } from "./types.js";
 
@@ -21,7 +22,7 @@ export interface AgentResult {
  * This is a policy enforced by OpenCode, not an OS sandbox. The test commands
  * still execute model-written code as the current user.
  */
-export function buildOpencodeConfig(verifyCommands: string[], model: ModelInfo, sandboxShell?: string, readOnly = false, keyFile?: string): Record<string, unknown> {
+export function buildOpencodeConfig(verifyCommands: string[], model: ModelInfo, sandboxShell?: string, readOnly = false, pass?: Pick<Pass, "baseUrl" | "token">): Record<string, unknown> {
   // Only the project's own checks, matched exactly or with extra arguments
   // (so "npm test" allows "npm test -- file" but not "npm testx"). No git: the
   // copy has no repository. No npx: it downloads and runs packages.
@@ -55,13 +56,14 @@ export function buildOpencodeConfig(verifyCommands: string[], model: ModelInfo, 
   if (model.provider === "openrouter") {
     // Declared explicitly so a model works even before OpenCode's own model index lists it.
     const orId = model.id.slice("openrouter/".length);
-    config.provider = { openrouter: { ...(keyFile !== undefined ? { options: { apiKey: `{file:${keyFile}}` } } : {}), models: { [orId]: {} } } };
+    // With a pass, requests go to the key keeper on this machine, which holds the real key (see keykeeper.ts).
+    config.provider = { openrouter: { ...(pass ? { options: { baseURL: pass.baseUrl, apiKey: pass.token } } : {}), models: { [orId]: {} } } };
   }
   if (model.endpoint) {
     const ep = model.endpoint;
-    // The key is referenced, never written into this file: by a private file when one is given, else by variable name.
-    const options: Record<string, string> = { baseURL: ep.baseUrl };
-    if (ep.apiKeyEnv !== undefined) options.apiKey = keyFile !== undefined ? `{file:${keyFile}}` : `{env:${ep.apiKeyEnv}}`;
+    // The real key is never written into this file: a pass stands in for it, or failing that its variable's name.
+    const options: Record<string, string> = { baseURL: pass ? pass.baseUrl : ep.baseUrl };
+    if (ep.apiKeyEnv !== undefined) options.apiKey = pass ? pass.token : `{env:${ep.apiKeyEnv}}`;
     config.provider = { [ep.name]: { npm: "@ai-sdk/openai-compatible", name: ep.name, options, models: { [ep.modelId]: { name: ep.modelId } } } };
   }
   return config;
@@ -135,20 +137,37 @@ export interface AgentRun {
 }
 
 export async function runAgent(run: AgentRun): Promise<AgentResult> {
-  // The key reaches OpenCode through a file only we can read, not through its environment. A process's
-  // environment can be read by its descendants, and the model's code runs as one; the sandbox hides this file from it.
+  // The agent never holds the provider's key. It is given a pass for this one model, this task's budget and this
+  // run's time, and the key keeper adds the real key as each request goes out. Whatever a model talks the agent
+  // into, or its code reads from the agent's files, the most that can leak is that pass.
   const keyVar = run.model.endpoint?.apiKeyEnv;
   const key = run.model.provider === "openrouter" ? process.env.OPENROUTER_API_KEY : keyVar !== undefined ? process.env[keyVar] : undefined;
-  const keyFile = key ? `${run.configPath}.key` : undefined;
-  if (keyFile !== undefined && key) writeFileSync(keyFile, key, { mode: 0o600 });
-  writeFileSync(run.configPath, JSON.stringify(buildOpencodeConfig(run.verifyCommands, run.model, run.sandboxShell, run.readOnly === true, keyFile), null, 2), { mode: 0o600 });
+  if (!key) {
+    writeFileSync(run.configPath, JSON.stringify(buildOpencodeConfig(run.verifyCommands, run.model, run.sandboxShell, run.readOnly === true), null, 2), { mode: 0o600 });
+    return runConfigured(run);
+  }
+  const keeper = new KeyKeeper();
+  await keeper.start();
   try {
+    const pass = keeper.issue({
+      upstream: run.model.endpoint?.baseUrl ?? `${OPENROUTER_URL}/api/v1`,
+      key,
+      model: run.model.endpoint?.modelId ?? run.model.id.slice("openrouter/".length),
+      // A backstop behind the engine's own count, which stops the run first in the ordinary way.
+      capUsd: run.costCeilingUsd * 1.25 + 0.01,
+      maxRequests: (run.requestCeiling ?? 400) + 5,
+      ttlMs: run.timeoutMs + 60_000,
+      inputUsdPerM: Number.isFinite(run.model.inputUsdPerM) ? run.model.inputUsdPerM : 0,
+      outputUsdPerM: Number.isFinite(run.model.outputUsdPerM) ? run.model.outputUsdPerM : 0,
+    });
+    writeFileSync(run.configPath, JSON.stringify(buildOpencodeConfig(run.verifyCommands, run.model, run.sandboxShell, run.readOnly === true, pass), null, 2), { mode: 0o600 });
     return await runConfigured(run);
   } finally {
-    if (keyFile !== undefined) rmSync(keyFile, { force: true });
+    keeper.stop();
   }
 }
 
+const OPENROUTER_URL = process.env.LADDER_OPENROUTER_URL ?? "https://openrouter.ai";
 const IDLE_MS = Number(process.env.LADDER_IDLE_MS) || 6 * 60_000;
 
 async function runConfigured(run: AgentRun): Promise<AgentResult> {

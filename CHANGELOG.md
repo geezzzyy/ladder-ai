@@ -24,6 +24,10 @@ Start from an idea, with no tests and no git:
 - A preview cannot reach Ladder AI, the internet or anything else.
 - Pictures: three drawings or photos to choose from, and the one you pick is saved into the project. Drawings are made by the same models as code, so they can be free; photos come from an image model on OpenRouter, for about a cent each.
 
+Your key stays out of reach:
+
+- The agent no longer holds your API key at all. It gets a pass good for one model, the task's budget and the run's time; a key keeper on your machine adds the real key as each request goes out, and offers nothing but asking that model.
+
 Fixed:
 
 - `ladder pr` can be run again after the branch was pushed but the pull request could not be opened.

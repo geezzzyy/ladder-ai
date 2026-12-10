@@ -76,10 +76,11 @@ describe("custom endpoints", () => {
     const text = JSON.stringify(buildOpencodeConfig(["npm test"], m));
     expect(text).toContain('"baseURL":"http://localhost:11434/v1"');
     expect(text).toContain("{env:BOX_KEY}");
-    // In a real run the key is handed over in a private file, and still never written into the config.
-    const viaFile = JSON.stringify(buildOpencodeConfig(["npm test"], m, undefined, false, "/x/run.key"));
-    expect(viaFile).toContain("{file:/x/run.key}");
-    expect(viaFile).not.toContain("super-secret");
+    // In a real run a pass stands in for the key, and requests go to the key keeper on this machine.
+    const viaPass = JSON.stringify(buildOpencodeConfig(["npm test"], m, undefined, false, { baseUrl: "http://127.0.0.1:9/abc", token: "a-pass" }));
+    expect(viaPass).toContain('"baseURL":"http://127.0.0.1:9/abc"');
+    expect(viaPass).toContain('"apiKey":"a-pass"');
+    expect(viaPass).not.toMatch(/super-secret|localhost:11434|BOX_KEY/);
     expect(text).not.toContain("super-secret");
   });
 });
