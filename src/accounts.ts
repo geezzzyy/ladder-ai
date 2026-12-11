@@ -34,6 +34,7 @@ const CODE_TRIES = 5;
 const SECONDS_BETWEEN_CODES = 60;
 const CODES_PER_DAY = 8;
 const SESSION_DAYS = 30;
+const PAYMENTS_PER_HOUR = 10;
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 const same = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -66,6 +67,7 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS codes (email TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL, sent_at INTEGER NOT NULL, day TEXT NOT NULL, sent_today INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES accounts(id), at INTEGER NOT NULL, kobo INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT UNIQUE, note TEXT NOT NULL DEFAULT '');
+      CREATE TABLE IF NOT EXISTS payments (ref TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), kobo INTEGER NOT NULL, started_at INTEGER NOT NULL, paid_at INTEGER);
       CREATE TABLE IF NOT EXISTS free_use (account_id TEXT NOT NULL REFERENCES accounts(id), day TEXT NOT NULL, kobo INTEGER NOT NULL, PRIMARY KEY (account_id, day));
     `);
   }
@@ -195,6 +197,39 @@ export class Accounts {
       this.db.prepare("UPDATE accounts SET balance_kobo = balance_kobo + ? WHERE id = ?").run(kobo, accountId);
       return true;
     });
+  }
+
+  /**
+   * Notes that a person has set out to pay this much, and returns the reference the payment will carry.
+   * Throws TooSoon for someone starting payments over and over.
+   */
+  startPayment(accountId: string, kobo: number): string {
+    if (!Number.isInteger(kobo) || kobo <= 0) throw new Error("a payment must be a whole number of kobo, more than zero");
+    const now = this.now();
+    const recent = (this.db.prepare("SELECT COUNT(*) AS n FROM payments WHERE account_id = ? AND started_at > ?").get(accountId, now - 3_600_000) as { n: number }).n;
+    if (recent >= PAYMENTS_PER_HOUR) throw new TooSoon("Too many payments have been started. Try again in an hour.");
+    const ref = `ladder-${randomBytes(12).toString("hex")}`;
+    this.db.prepare("INSERT INTO payments (ref, account_id, kobo, started_at) VALUES (?, ?, ?, ?)").run(ref, accountId, kobo, now);
+    return ref;
+  }
+
+  /** A payment this server started: whose it is, how much it was for, and whether it has been added yet. */
+  payment(ref: string): { accountId: string; kobo: number; added: boolean } | undefined {
+    const r = this.db.prepare("SELECT account_id, kobo, paid_at FROM payments WHERE ref = ?").get(ref) as { account_id: string; kobo: number; paid_at: number | null } | undefined;
+    return r && { accountId: r.account_id, kobo: r.kobo, added: r.paid_at !== null };
+  }
+
+  /**
+   * Adds a payment to its owner's balance, once. Called only when the payment processor has confirmed it:
+   * `paidKobo` and `currency` are what it says was paid, and anything but the full amount in naira adds nothing.
+   * Returns the kobo added now (0 for a repeat, an unknown reference or the wrong amount).
+   */
+  confirmPayment(ref: string, paidKobo: number, currency: string): number {
+    const known = this.payment(ref);
+    if (known === undefined || currency !== "NGN" || paidKobo !== known.kobo) return 0;
+    if (!this.topUp(known.accountId, known.kobo, ref, "Top-up")) return 0;
+    this.db.prepare("UPDATE payments SET paid_at = ? WHERE ref = ?").run(this.now(), ref);
+    return known.kobo;
   }
 
   /** The person's payments and paid spending, newest first. */

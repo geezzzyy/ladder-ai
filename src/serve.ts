@@ -8,6 +8,7 @@ import { Accounts, cleanEmail, TooSoon, type Account } from "./accounts.js";
 import type { SavedResult } from "./engine.js";
 import { advance, Feeds, newTurn, settled, type FeedTurn } from "./feed.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
+import { paidNotice, type Payments } from "./paystack.js";
 import { findPicture, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
 import type { AttemptRecord, ProjectConfig } from "./types.js";
@@ -44,6 +45,8 @@ export interface AccountsOptions {
   koboPerUsd: number;
   /** The address people reach this at (https://…), when it sits behind a proxy that adds the encryption. */
   publicUrl?: string;
+  /** Set to let people add money: how payments are taken, and the amounts offered, in kobo. */
+  payments?: Payments & { amountsKobo: number[] };
 }
 
 export interface ServeOptions extends Space {
@@ -277,7 +280,7 @@ export function createLadderServer(opts: ServeOptions): Server {
   const caller = (req: IncomingMessage): string => (publicUrl !== undefined ? String(req.headers["x-forwarded-for"] ?? "").split(",").pop()?.trim() : undefined) || req.socket.remoteAddress || "";
   const cookieFor = (token: string, seconds: number): string => `ladder_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${publicUrl?.protocol === "https:" ? "; Secure" : ""}`;
 
-  const readJson = (req: IncomingMessage): Promise<Record<string, unknown>> =>
+  const readRaw = (req: IncomingMessage): Promise<Buffer> =>
     new Promise((resolve, reject) => {
       let size = 0;
       const chunks: Buffer[] = [];
@@ -286,17 +289,19 @@ export function createLadderServer(opts: ServeOptions): Server {
         if (size > MAX_BODY) { reject(new BadRequest("That message is too large.")); req.destroy(); return; }
         chunks.push(c);
       });
-      req.on("end", () => {
-        try {
-          const v = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as unknown;
-          if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error("not an object");
-          resolve(v as Record<string, unknown>);
-        } catch {
-          reject(new BadRequest("That request could not be read."));
-        }
-      });
+      req.on("end", () => resolve(Buffer.concat(chunks)));
       req.on("error", reject);
     });
+  const readJson = async (req: IncomingMessage): Promise<Record<string, unknown>> => {
+    const raw = await readRaw(req);
+    try {
+      const v = JSON.parse(raw.toString("utf8") || "{}") as unknown;
+      if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error("not an object");
+      return v as Record<string, unknown>;
+    } catch {
+      throw new BadRequest("That request could not be read.");
+    }
+  };
 
   /** Runs a ladder command that answers with one JSON object on its last line. */
   const cliJson = (space: Space, args: string[], timeoutMs = 120_000): Promise<Record<string, unknown>> =>
@@ -329,7 +334,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       const me = session(req);
       if (accounts === undefined) return send(res, 200, { paired: me !== undefined });
       // What each person has left is shown in naira: it is what they pay in.
-      return send(res, 200, { paired: me !== undefined, accounts: true, ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd } : {}) });
+      return send(res, 200, { paired: me !== undefined, accounts: true, ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd, ...(accounts.payments !== undefined ? { topUps: accounts.payments.amountsKobo } : {}) } : {}) });
     }
     if (accounts !== undefined && route === "POST /api/signin/start") {
       const email = cleanEmail((await readJson(req)).email);
@@ -363,6 +368,19 @@ export function createLadderServer(opts: ServeOptions): Server {
       return send(res, 200, { paired: true }, { "Set-Cookie": cookieFor(signed.token, SESSION_DAYS * 86400) });
     }
     if (accounts !== undefined && route === "POST /api/pair") return send(res, 404, { error: "Not found." });
+    const pay = accounts?.payments;
+    if (accounts !== undefined && pay !== undefined && route === "POST /api/paystack/notice") {
+      // No session: this is Paystack's server telling ours. Its signature over the exact bytes is what proves it.
+      const raw = await readRaw(req);
+      const signature = req.headers["x-paystack-signature"];
+      if (!pay.signed(raw, typeof signature === "string" ? signature : undefined)) return send(res, 401, { error: "Not signed." });
+      const notice = paidNotice(raw);
+      if (notice !== undefined && accounts.store.confirmPayment(notice.reference, notice.kobo, notice.currency) === 0 && accounts.store.payment(notice.reference)?.added === false) {
+        process.stderr.write(`warning: Paystack reported payment ${notice.reference} as ${notice.kobo} ${notice.currency}, which is not what was asked for; nothing was added.\n`);
+      }
+      // Always thanked, or Paystack sends the same notice again for days.
+      return send(res, 200, { ok: true });
+    }
     if (route === "POST /api/pair") {
       const body = await readJson(req);
       const given = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
@@ -394,6 +412,36 @@ export function createLadderServer(opts: ServeOptions): Server {
     const space = who.space;
     const feeds = feedsOf(who);
     const keyOf = (name: string): string => `${who.id}/${name}`;
+
+    if (accounts !== undefined && pay !== undefined && route === "POST /api/topup") {
+      const amount = (await readJson(req)).kobo;
+      if (who.account === undefined || typeof amount !== "number" || !pay.amountsKobo.includes(amount)) return send(res, 400, { error: "Choose one of the amounts offered." });
+      let ref: string;
+      try {
+        ref = accounts.store.startPayment(who.id, amount);
+      } catch (err) {
+        if (err instanceof TooSoon) return send(res, 429, { error: err.message });
+        throw err;
+      }
+      try {
+        return send(res, 200, { url: await pay.start(who.account.email, amount, ref, `${publicUrl?.origin ?? `http://${req.headers.host ?? ""}`}/`) });
+      } catch (err) {
+        process.stderr.write(`warning: could not start a payment (${err instanceof Error ? err.message : String(err)})\n`);
+        return send(res, 502, { error: "The payment page could not be opened just now. Nothing was charged. Try again in a minute." });
+      }
+    }
+    if (accounts !== undefined && pay !== undefined && route === "POST /api/topup/check") {
+      // The person is back from the payment page. What their browser says is not believed: Paystack is asked.
+      const ref = (await readJson(req)).reference;
+      const known = typeof ref === "string" && /^ladder-[0-9a-f]{24}$/.test(ref) ? accounts.store.payment(ref) : undefined;
+      if (known === undefined || known.accountId !== who.id || typeof ref !== "string") return send(res, 404, { error: "That payment is not known here." });
+      if (!known.added) {
+        const said = await pay.verify(ref).catch(() => undefined);
+        if (said === undefined) return send(res, 502, { error: "The payment could not be checked just now. If you paid, it will be added shortly." });
+        if (said.paid) accounts.store.confirmPayment(ref, said.kobo, said.currency);
+      }
+      return send(res, 200, { added: accounts.store.payment(ref)?.added === true, kobo: known.kobo, ...accounts.store.allowance(who.id) });
+    }
 
     if (route === "GET /api/projects") {
       return send(res, 200, { projects: Object.entries(space.projects()).map(([name, p]) => publicProject(name, p)) });

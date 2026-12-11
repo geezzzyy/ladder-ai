@@ -383,9 +383,20 @@ projects, conversations and spending of their own.
   does https in front of it (Caddy does this in two lines) and name the
   address in `publicUrl`.
 
-Taking payments is not built yet, and there is no way yet for a person to
-delete their account from the app, so this is for a pilot with people you
-know, not the public.
+- **Adding money.** Off unless `"payments": "paystack"` is in `hosted`, with
+  `PAYSTACK_SECRET_KEY` in `~/.ladder/.env` (a key starting `sk_test_` moves
+  no real money). People choose one of `topUpNaira` (default 500, 1500 and
+  5000) and pay on Paystack's own page, so no card details come near ladder.
+  A balance grows only when Paystack itself tells this server that a payment
+  this server started was paid in full, in naira: by a signed notice, or when
+  ladder asks on the person's return. The same payment is never added twice.
+  In Paystack's dashboard set the webhook address to
+  `https://<your address>/api/paystack/notice`.
+
+There is no way yet for a person to delete their account from the app, and
+no refunds screen, so this is for a pilot with people you know, not the
+public. Check that your model provider's terms let you charge other people
+for access before turning payments on.
 
 ## The editor panel
 

@@ -157,4 +157,8 @@ export interface Hosted {
   publicUrl?: string;
   /** Who sign-in emails come from, e.g. "Ladder AI <signin@example.com>". */
   mailFrom?: string;
+  /** Set to "paystack" to let people add money. Left out: nobody can pay, and balances stay as they are. */
+  payments?: "paystack";
+  /** The amounts offered, in naira. */
+  topUpNaira: number[];
 }

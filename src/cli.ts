@@ -9,6 +9,7 @@ import { jobLimits, loadConfig, loadProjects, saveProjects } from "./config.js";
 import { Accounts } from "./accounts.js";
 import { cpuLimited, limitsUnavailable } from "./limits.js";
 import { resendSender } from "./mail.js";
+import { paystack } from "./paystack.js";
 import { inside } from "./seal.js";
 import { detectChecks } from "./detect.js";
 import { endpointModels } from "./endpoints.js";
@@ -737,6 +738,9 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
   const key = process.env.RESEND_API_KEY;
   if (hosted.publicUrl !== undefined && (key === undefined || hosted.mailFrom === undefined)) throw new Error(`sign-in codes are sent by email, and that is not set up: put RESEND_API_KEY in ${join(PATHS.home, ".env")} and "mailFrom" in config.hosted.`);
   if (key === undefined || hosted.mailFrom === undefined) out("Sign-in codes will be printed here instead of emailed (no RESEND_API_KEY or mailFrom): for trying it out on this computer only.");
+  const payKey = process.env.PAYSTACK_SECRET_KEY;
+  if (hosted.payments === "paystack" && (payKey === undefined || !payKey.startsWith("sk_"))) throw new Error(`taking payments needs your Paystack secret key: put PAYSTACK_SECRET_KEY in ${join(PATHS.home, ".env")}.`);
+  if (hosted.payments === "paystack" && payKey?.startsWith("sk_test_")) out("Payments are in Paystack's TEST mode: no real money moves.");
   const people = join(PATHS.home, "people");
   return {
     store: new Accounts(join(PATHS.home, "people.db"), { freeDailyKobo: Math.round(hosted.freeDailyNaira * 100), freeDailyTotalKobo: Math.round(hosted.freeDailyTotalNaira * 100) }),
@@ -744,6 +748,7 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
     // The id is ours (see accounts.ts), never anything a person typed, so it is safe as a folder name.
     space: (id) => spaceAt(join(people, id), configPath),
     koboPerUsd: hosted.nairaPerUsd * 100 * hosted.margin,
+    ...(hosted.payments === "paystack" && payKey !== undefined ? { payments: { ...paystack(payKey), amountsKobo: hosted.topUpNaira.map((n) => n * 100) } } : {}),
     ...(hosted.publicUrl !== undefined ? { publicUrl: hosted.publicUrl } : {}),
   };
 }

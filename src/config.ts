@@ -113,7 +113,18 @@ function parseHosted(raw: unknown): Hosted {
     margin: raw.margin === undefined ? 1.3 : num(raw, "margin", "config.hosted"),
     freeDailyNaira: num(raw, "freeDailyNaira", "config.hosted"),
     freeDailyTotalNaira: num(raw, "freeDailyTotalNaira", "config.hosted"),
+    topUpNaira: [500, 1500, 5000],
   };
+  if (raw.payments !== undefined) {
+    if (raw.payments !== "paystack") throw new Error('config.hosted.payments must be "paystack" or left out');
+    hosted.payments = "paystack";
+  }
+  if (raw.topUpNaira !== undefined) {
+    const list = raw.topUpNaira;
+    // Whole naira, and not so small that the processor's fee eats it or so large that a slip of the finger hurts.
+    if (!Array.isArray(list) || list.length === 0 || list.length > 6 || !list.every((n): n is number => Number.isInteger(n) && n >= 100 && n <= 500_000)) throw new Error("config.hosted.topUpNaira must list up to six whole amounts from 100 to 500000");
+    hosted.topUpNaira = list;
+  }
   // A rate of zero would make everything free; a margin under 1 sells below cost.
   if (hosted.nairaPerUsd < 100) throw new Error("config.hosted.nairaPerUsd must be today's rate, such as 1600");
   if (hosted.margin < 1 || hosted.margin > 3) throw new Error("config.hosted.margin must be from 1 (at cost) to 3");

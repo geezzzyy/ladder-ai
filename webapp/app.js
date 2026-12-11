@@ -34,7 +34,7 @@
     return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
   }
 
-  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", hosted: false, me: null, codeFor: "" };
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", hosted: false, me: null, codeFor: "", notice: "" };
   const proj = () => s.projects.find((p) => p.name === s.project) || {};
   const canPicture = () => !!(proj().preview && proj().managed);
 
@@ -104,9 +104,22 @@
     Object.assign(s, { paired: me.paired, hosted: !!me.accounts, me: me.accounts && me.paired ? me : null });
   }
 
+  /** Paystack sends the person back with the payment's reference in the address. The server checks it with Paystack; this only asks. */
+  async function backFromPaying() {
+    const ref = new URLSearchParams(window.location.search).get("reference");
+    if (!ref) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    try {
+      const paid = await call("POST", "/api/topup/check", { reference: ref });
+      s.problem = paid.added ? "" : "That payment did not go through, so nothing was added.";
+      if (paid.added) { s.notice = `${naira(paid.kobo)} was added. Thank you.`; await whoAmI(); }
+    } catch (err) { s.problem = err.message; }
+  }
+
   async function start() {
     try {
       await whoAmI();
+      if (s.paired) await backFromPaying();
       if (s.paired) {
         s.projects = (await call("GET", "/api/projects")).projects;
         const kept = store.get("ladder:project");
@@ -190,7 +203,7 @@
   }
 
   function feedHtml() {
-    const top = (s.problem ? `<p class="banner error" role="alert">${esc(s.problem)} <button class="btn quiet" data-act="dismiss">Dismiss</button></p>` : "") + (s.offline ? '<p class="banner">Connection lost. Your work is safe and still running; reconnecting…</p>' : "");
+    const top = (s.problem ? `<p class="banner error" role="alert">${esc(s.problem)} <button class="btn quiet" data-act="dismiss">Dismiss</button></p>` : "") + (s.notice ? `<p class="banner" role="status">${esc(s.notice)} <button class="btn quiet" data-act="dismiss">Dismiss</button></p>` : "") + (s.offline ? '<p class="banner">Connection lost. Your work is safe and still running; reconnecting…</p>' : "");
     if (s.projects.length === 0) return `${top}<div class="welcome"><h2>What do you want to build?</h2>${startForm()}</div>`;
     if (s.turns.length > 0) return top + s.turns.map(turnHtml).join("");
     const l = s.status && s.status.lineup;
@@ -329,9 +342,11 @@
     const st = s.status;
     if (!st) return '<p class="soft">Loading…</p>';
     const rows = [];
+    let extra = "";
     if (s.me) {
       rows.push(["Free today", naira(s.me.freeKobo), "Renews every day. When it runs out, only the models that cost nothing are used."]);
       rows.push(["Paid for", naira(s.me.balanceKobo), "Used after today's free allowance. It does not run out with time."]);
+      if (s.me.topUps) extra = `<h3>Add money</h3><p class="soft">You pay on Paystack's page, by card, transfer or USSD, and come back here.</p><div class="amounts">${s.me.topUps.map((k) => `<button class="btn" data-act="topup" data-k="${k}">${naira(k)}</button>`).join("")}</div>`;
     } else if (st.freeQuota) rows.push(["Free requests left today", `${Math.max(0, st.freeQuota.limit - st.freeQuota.used)} of ${st.freeQuota.limit}`, "Resets at midnight UTC."]);
     if (s.me) { /* The service's own account is not this person's business. */ } else if (!st.keySet) rows.push(["OpenRouter", "Not connected", "Only models that need no account can run. To connect, run “ladder login” on the computer running Ladder AI."]);
     else if (typeof st.creditUsd === "number") rows.push(["OpenRouter credit", st.creditUsd > 0 ? `$${st.creditUsd.toFixed(2)}` : "None", st.creditUsd > 0 ? "Paid models draw on this." : "Paid models cannot run until credit is added at openrouter.ai/credits."]);
@@ -339,6 +354,7 @@
     const WHY = { needs_key: "needs an OpenRouter account", needs_credit: "needs OpenRouter credit", not_allowed: "free models are off for this project", quota: "free allowance used up today", budget: "over today's budget", gone: "no longer offered" };
     const row = (m) => `<li data-k="${m.ready ? "ready" : "blocked"}"><span>${esc(label(m.id))}</span><span>${m.free ? "Free" : m.inputUsdPerM === null ? "" : `about ${usd(m.typicalTaskUsd)} a task`}</span><small>${m.ready ? (m.standby ? "Standing by" : "Ready") : esc(WHY[m.blocker] || "not available")}${m.attempts ? ` · worked ${m.passes} of ${m.attempts} times here` : ""}</small></li>`;
     return `<dl class="today">${rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd><small>${esc(r[2])}</small>`).join("")}</dl>
+      ${extra}
       <p class="soft">Ladder AI starts with the cheapest model and moves to a stronger one only if the result does not work.</p>
       ${st.lineup ? st.lineup.tiers.map((t) => `<h3>${esc(t.name)}</h3><ul class="models">${t.models.map(row).join("")}</ul>`).join("") : ""}`;
   }
@@ -420,12 +436,17 @@
       case "tab": s.tab = d.t; if (s.tab === "versions") { s.versions = null; loadVersions(); } render(); return;
       case "device": s.device = s.device === "phone" ? "wide" : "phone"; render(); return;
       case "reload": s.previewN += 1; s.told = ""; render(); return;
-      case "dismiss": s.problem = ""; render(); return;
+      case "dismiss": s.problem = ""; s.notice = ""; render(); return;
       case "close": dlg.close(); return;
       case "projects": show("", navHtml(), "drawer"); return;
       case "open": if (dlg.open) dlg.close(); return openProject(d.p);
       case "new": s.newError = ""; show("New project", startForm()); $("np-title").focus(); return;
       case "models": show("Models and spending", modelsHtml()); return;
+      case "topup":
+        b.disabled = true;
+        try { window.location.assign((await call("POST", "/api/topup", { kobo: Number(d.k) })).url); }
+        catch (err) { b.disabled = false; if (dlg.open) dlg.close(); fail(err); }
+        return;
       case "other-email": Object.assign(s, { codeFor: "", pairError: "" }); render(); return;
       case "signout": try { await call("POST", "/api/unpair", {}); } catch (err) { /* Signed out here either way. */ } s.paired = false; render(); return;
       case "idea": return say(b.textContent);

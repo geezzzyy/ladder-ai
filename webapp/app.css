@@ -184,3 +184,6 @@ dl.today small { grid-column: 1 / -1; color: var(--soft); font-size: 13px; }
 }
 #tools { display: flex; }
 @media (max-width: 760px) { .seg.desk-only { display: none; } .seg button { padding: 0 11px; } }
+
+.amounts { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
+.amounts .btn { flex: 1 1 96px; min-height: 44px; }

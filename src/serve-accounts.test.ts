@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Accounts } from "./accounts.js";
 import { loadProjects } from "./config.js";
 import { readLedger } from "./ledger.js";
+import { createHmac } from "node:crypto";
+import { createServer } from "node:http";
+import { paystack } from "./paystack.js";
 import { createLadderServer, type Space } from "./serve.js";
 
 /**
@@ -46,6 +49,12 @@ let base: string;
 let store: Accounts;
 let sent: { email: string; code: string }[];
 let publicUrl: string | undefined;
+/** Stands in for Paystack: remembers what it was asked to start, and says a payment is paid when told to. */
+let bank: Server;
+let bankUrl = "";
+let started: { email: string; amount: number; reference: string; callback_url: string; key: string }[];
+let paidAs: Record<string, { status: string; amount: number; currency: string }>;
+const SECRET = "sk_test_stand-in";
 
 function start(): Promise<void> {
   store = new Accounts(":memory:", { freeDailyKobo: 10_000, freeDailyTotalKobo: 1_000_000 });
@@ -57,7 +66,7 @@ function start(): Promise<void> {
     host: "127.0.0.1", cli: { cmd: process.execPath, pre: [join(dir, "cli.cjs")] }, webRoot: dir, jobs: 3,
     projects: () => ({ mine: { path: dir, verify: ["npm test"], allowFree: false } }), results: () => [],
     onCode: () => { throw new Error("no pairing code is made where people have accounts"); },
-    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, koboPerUsd: KOBO_PER_USD, ...(publicUrl !== undefined ? { publicUrl } : {}) },
+    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, koboPerUsd: KOBO_PER_USD, ...(publicUrl !== undefined ? { publicUrl } : {}), ...(bankUrl ? { payments: { ...paystack(SECRET, bankUrl), amountsKobo: [50_000, 150_000] } } : {}) },
   });
   return new Promise<void>((done) => server.listen(0, "127.0.0.1", () => { base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; done(); }));
 }
@@ -68,6 +77,7 @@ beforeEach(async () => {
   writeFileSync(join(dir, "index.html"), "<!doctype html><title>app</title>");
   sent = [];
   publicUrl = undefined;
+  bankUrl = "";
   await start();
 });
 afterEach(async () => {
@@ -250,5 +260,126 @@ describe("what a task costs", () => {
     await answer(ada, "shop");
     expect(await me(ada)).toMatchObject({ freeKobo: 0, balanceKobo: 150_000 - 10_000 });
     expect(store.entries(id).map((e) => [e.kind, e.kobo])).toEqual([["job", -10_000], ["topup", 150_000]]);
+  });
+});
+
+describe("adding money", () => {
+  const restart = async (): Promise<void> => {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+    store.close();
+    started = [];
+    paidAs = {};
+    bank = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c: Buffer) => { body += c.toString(); });
+      req.on("end", () => {
+        const answer = (o: object): void => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
+        if (req.url === "/transaction/initialize") {
+          const asked = JSON.parse(body) as { email: string; amount: number; reference: string; callback_url: string };
+          started.push({ ...asked, key: req.headers.authorization ?? "" });
+          return answer({ status: true, data: { authorization_url: `https://checkout.paystack.example/${asked.reference}` } });
+        }
+        const ref = (req.url ?? "").split("/").pop() ?? "";
+        return answer({ status: true, data: { reference: ref, ...(paidAs[ref] ?? { status: "abandoned", amount: 0, currency: "NGN" }) } });
+      });
+    });
+    await new Promise<void>((done) => bank.listen(0, "127.0.0.1", done));
+    bankUrl = `http://127.0.0.1:${(bank.address() as AddressInfo).port}`;
+    await start();
+  };
+  beforeEach(restart);
+  afterEach(() => { bank.closeAllConnections(); bank.close(); });
+
+  const notice = (body: object, key = SECRET): Promise<Response> => {
+    const raw = JSON.stringify(body);
+    return fetch(`${base}/api/paystack/notice`, { method: "POST", headers: { "Content-Type": "application/json", "x-paystack-signature": createHmac("sha512", key).update(raw).digest("hex") }, body: raw });
+  };
+  const begin = async (cookie: string, kobo: number): Promise<string> => {
+    const res = await post("/api/topup", { kobo }, cookie);
+    expect(res.status).toBe(200);
+    const ref = started[started.length - 1]?.reference ?? "";
+    expect(await res.json()).toEqual({ url: `https://checkout.paystack.example/${ref}` });
+    return ref;
+  };
+
+  it("offers the amounts, and sends the person to Paystack to pay one of them", async () => {
+    const ada = await signIn("ada@example.com");
+    expect(await me(ada)).toMatchObject({ topUps: [50_000, 150_000] });
+    const ref = await begin(ada, 150_000);
+    expect(started).toEqual([{ email: "ada@example.com", amount: 150_000, currency: "NGN", reference: ref, callback_url: `${base}/`, key: `Bearer ${SECRET}` }]);
+    // Starting to pay is not paying.
+    expect(await me(ada)).toMatchObject({ balanceKobo: 0 });
+    expect((await post("/api/topup", { kobo: 1 }, ada)).status).toBe(400);
+    expect((await post("/api/topup", { kobo: 150_000 })).status).toBe(401);
+  });
+
+  it("adds the money when Paystack says it was paid, once, however often it says so", async () => {
+    const ada = await signIn("ada@example.com");
+    const ref = await begin(ada, 150_000);
+    const paid = { event: "charge.success", data: { reference: ref, amount: 150_000, currency: "NGN", status: "success" } };
+    expect((await notice(paid)).status).toBe(200);
+    expect((await notice(paid)).status).toBe(200);
+    expect(await me(ada)).toMatchObject({ balanceKobo: 150_000 });
+  });
+
+  it("adds nothing for a notice that Paystack did not sign", async () => {
+    const ada = await signIn("ada@example.com");
+    const ref = await begin(ada, 150_000);
+    const paid = { event: "charge.success", data: { reference: ref, amount: 150_000, currency: "NGN", status: "success" } };
+    expect((await notice(paid, "sk_test_someone-elses")).status).toBe(401);
+    expect((await fetch(`${base}/api/paystack/notice`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(paid) })).status).toBe(401);
+    expect(await me(ada)).toMatchObject({ balanceKobo: 0 });
+  });
+
+  it("adds nothing for less than was asked, another currency, a failed payment, or a payment it never started", async () => {
+    const ada = await signIn("ada@example.com");
+    const ref = await begin(ada, 150_000);
+    for (const data of [
+      { reference: ref, amount: 100, currency: "NGN", status: "success" },
+      { reference: ref, amount: 150_000, currency: "USD", status: "success" },
+      { reference: ref, amount: 150_000, currency: "NGN", status: "failed" },
+      { reference: "ladder-000000000000000000000000", amount: 150_000, currency: "NGN", status: "success" },
+    ]) expect((await notice({ event: "charge.success", data })).status).toBe(200);
+    expect((await notice({ event: "transfer.success", data: { reference: ref, amount: 150_000, currency: "NGN", status: "success" } })).status).toBe(200);
+    expect(await me(ada)).toMatchObject({ balanceKobo: 0 });
+  });
+
+  it("checks with Paystack when the person comes back, and does not take their word for it", async () => {
+    const ada = await signIn("ada@example.com");
+    const ref = await begin(ada, 50_000);
+    // Back from the payment page without having paid.
+    expect(await (await post("/api/topup/check", { reference: ref }, ada)).json()).toMatchObject({ added: false, balanceKobo: 0 });
+    paidAs[ref] = { status: "success", amount: 50_000, currency: "NGN" };
+    expect(await (await post("/api/topup/check", { reference: ref }, ada)).json()).toMatchObject({ added: true, kobo: 50_000, balanceKobo: 50_000 });
+    // Reloading the page they came back to adds nothing more.
+    expect(await (await post("/api/topup/check", { reference: ref }, ada)).json()).toMatchObject({ added: true, balanceKobo: 50_000 });
+  });
+
+  it("gives a payment to the person who started it, whoever asks about it", async () => {
+    const ada = await signIn("ada@example.com");
+    const eve = await signIn("eve@example.com");
+    const ref = await begin(ada, 50_000);
+    paidAs[ref] = { status: "success", amount: 50_000, currency: "NGN" };
+    expect((await post("/api/topup/check", { reference: ref }, eve)).status).toBe(404);
+    expect(await me(eve)).toMatchObject({ balanceKobo: 0 });
+    expect(await me(ada)).toMatchObject({ balanceKobo: 0 });
+    await post("/api/topup/check", { reference: ref }, ada);
+    expect(await me(ada)).toMatchObject({ balanceKobo: 50_000 });
+  });
+
+  it("stops someone starting payments over and over", async () => {
+    const ada = await signIn("ada@example.com");
+    for (let i = 0; i < 10; i++) await begin(ada, 50_000);
+    expect((await post("/api/topup", { kobo: 50_000 }, ada)).status).toBe(429);
+  });
+});
+
+describe("where nobody can pay", () => {
+  it("has no payment routes at all", async () => {
+    const ada = await signIn("ada@example.com");
+    expect((await me(ada) as { topUps?: unknown }).topUps).toBeUndefined();
+    expect((await post("/api/topup", { kobo: 150_000 }, ada)).status).toBe(404);
+    expect((await post("/api/paystack/notice", { event: "charge.success" })).status).toBe(401);
   });
 });
