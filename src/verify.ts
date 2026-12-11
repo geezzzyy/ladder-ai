@@ -1,4 +1,5 @@
 import { checkPages, OPENS_CHECK } from "./pagecheck.js";
+import { limitText, type JobLimits } from "./limits.js";
 import { baseEnv, runProc } from "./proc.js";
 import { SANDBOX_ENV, wrap } from "./sandbox.js";
 
@@ -18,9 +19,9 @@ export interface VerifyResult {
  * Runs each check in order and stops at the first failure. With a sandbox
  * profile the checks run inside it, because they execute model-written code.
  * Pages are opened by a browser instead, which confines them itself; `known`
- * names problems they already had.
+ * names problems they already had. With `limits`, each check is held to them.
  */
-export async function verify(dir: string, commands: string[], timeoutMs: number, sandboxProfile?: string, known: ReadonlySet<string> = new Set()): Promise<VerifyResult> {
+export async function verify(dir: string, commands: string[], timeoutMs: number, sandboxProfile?: string, known: ReadonlySet<string> = new Set(), limits?: JobLimits): Promise<VerifyResult> {
   const env = baseEnv();
   env.CI = "1"; // Stops test runners from entering watch mode and waiting forever.
   if (sandboxProfile !== undefined) Object.assign(env, SANDBOX_ENV);
@@ -34,7 +35,9 @@ export async function verify(dir: string, commands: string[], timeoutMs: number,
       continue;
     }
     const [bin, args] = sandboxProfile !== undefined ? wrap(sandboxProfile, "/bin/sh", ["-c", cmd]) : ["/bin/sh", ["-c", cmd]];
-    const res = await runProc(bin, args, { cwd: dir, env, timeoutMs });
+    const res = await runProc(bin, args, { cwd: dir, env, timeoutMs, ...(limits !== undefined ? { limits: { ...limits, watch: [dir] } } : {}) });
+    // Said to the model in words, so its next attempt can use less instead of guessing why the checks died.
+    if (res.limit !== undefined && limits !== undefined) return { passed: false, failedCommand: cmd, output: `The check was ${limitText(res.limit, limits)}.\n${res.stderr.trim().slice(-1500)}`.trim(), timedOut: false };
     if (res.timedOut || res.code !== 0) {
       // Tails are taken separately so a noisy stderr cannot push the real failure out.
       const output = `${res.stdout.trim().slice(-4000)}\n${res.stderr.trim().slice(-2000)}`.trim();

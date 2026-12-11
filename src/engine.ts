@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import { runAgent } from "./agent.js";
 import type { FreeQuota } from "./catalog.js";
 import { appendAttempt, freeOpenRouterRequestsToday, readLedger, spentToday, statsFor } from "./ledger.js";
+import { jobLimits } from "./config.js";
+import { limitsUnavailable, type JobLimits } from "./limits.js";
 import { reserve, reservedByOthers } from "./reserve.js";
 import { freeQuotaHeadroom, plan, STANDBY, type Skipped } from "./router.js";
 import { sandboxAvailable, sandboxHelp, writeSandbox } from "./sandbox.js";
@@ -403,7 +405,7 @@ async function ensureBaseline(input: TaskInput, ws: Workspace, sandboxProfile: s
   if (readBaselines(paths.baselines)[name] === baselineKey(ws, project, sandboxed)) return;
   input.log(`Checking that commit ${ws.sourceCommit.slice(0, 8)} passes its checks before any model runs (once per commit)…`);
   input.onEvent?.({ type: "baseline", commit: ws.sourceCommit });
-  const v = await verify(ws.dir, commands, config.verifyTimeoutMinutes * 60_000, sandboxProfile);
+  const v = await verify(ws.dir, commands, config.verifyTimeoutMinutes * 60_000, sandboxProfile, undefined, jobLimits(config));
   if (!v.passed) {
     throw new BaselineError(`the project fails its own checks before any change: \`${v.failedCommand ?? "?"}\`${v.timedOut ? " timed out" : " failed"}. Nothing was spent. If fixing that is the task, add --failing-ok. Otherwise fix it first; "ladder doctor ${name}" shows the output.`);
   }
@@ -422,6 +424,14 @@ export function runTask(input: TaskInput): Promise<TaskResult> {
   return withReservation(input, runTaskReserved);
 }
 
+/** The limits this config asks for. Refuses to go on where they were asked for and cannot be enforced. */
+function requireLimits(config: Config): JobLimits | undefined {
+  const limits = jobLimits(config);
+  const why = limits !== undefined ? limitsUnavailable() : undefined;
+  if (why !== undefined) throw new Error(`${why}. (Setting "limits": "off" in the config removes the protection: one job could then take all of this machine's memory or disk.)`);
+  return limits;
+}
+
 async function runTaskReserved(input: TaskInput): Promise<TaskResult> {
   const { config, project, projectName: name, task, paths, log } = input;
   const now = input.now ?? ((): Date => new Date());
@@ -431,6 +441,7 @@ async function runTaskReserved(input: TaskInput): Promise<TaskResult> {
   const note = (text: string): void => { log(text); emit({ type: "note", text }); };
 
   refuseInsideRepo(paths);
+  const limits = requireLimits(config);
   if (config.sandbox !== "off" && !sandboxAvailable()) {
     throw new Error(`the sandbox that confines model-written code cannot be started here. ${sandboxHelp()} (Setting "sandbox": "off" in the config removes the protection: model-written code would run with your full permissions.)`);
   }
@@ -524,7 +535,7 @@ async function runTaskReserved(input: TaskInput): Promise<TaskResult> {
           timeoutMs: config.attemptTimeoutMinutes * 60_000,
           costCeilingUsd: Math.max(0, remaining - rec.costUsd),
           bin: input.opencodeBin,
-          isolatedConfigHome: emptyConfigHome, ...(config.sealAgent === true ? { seal: true, hide: [paths.home] } : {}),
+          isolatedConfigHome: emptyConfigHome, ...(config.sealAgent === true ? { seal: true, hide: [paths.home] } : {}), ...(limits !== undefined ? { limits } : {}),
           ...(metered ? { requestCeiling: Math.max(1, freeCap - freeUsed) } : {}),
           ...(sandbox ? { sandboxShell: sandbox.shellPath } : {}),
           onProgress: (requests: number, cost: number) => emit({ type: "progress", index: i, model: cand.model.id, round, phase: "working", requests: rec.requests + requests, costUsd: rec.costUsd + cost }),
@@ -550,7 +561,7 @@ async function runTaskReserved(input: TaskInput): Promise<TaskResult> {
         if (changes.files.length === 0 || changes.patch === priorPatch) { rec.outcome = "no_changes"; detail = res.lastText.slice(0, 300); break; }
 
         emit({ type: "progress", index: i, model: cand.model.id, round, phase: "checking", requests: rec.requests, costUsd: rec.costUsd });
-        const v = await verify(ws.dir, project.verify, config.verifyTimeoutMinutes * 60_000, sandbox?.profilePath, known);
+        const v = await verify(ws.dir, project.verify, config.verifyTimeoutMinutes * 60_000, sandbox?.profilePath, known, limits);
         if (aborted()) { rec.outcome = "interrupted"; break; }
         if (v.passed) {
           // Collected again: the checks themselves may have rewritten files (snapshots, formatters).
@@ -657,6 +668,7 @@ async function askQuestionReserved(input: TaskInput): Promise<AskResult> {
   const emit = (event: RunEvent): void => input.onEvent?.(event);
 
   refuseInsideRepo(paths);
+  const limits = requireLimits(config);
   pruneWorkspaces(paths.workspaces, now());
   const priors = loadPriors(paths, name, input.threadId, project.managed === true);
   const ledger = readLedger(paths.ledger);
@@ -698,7 +710,7 @@ async function askQuestionReserved(input: TaskInput): Promise<AskResult> {
       await applyPriors(ws, priors, (text) => { log(text); emit({ type: "note", text }); });
       const res = await runAgent({
         model: cand.model, dir: ws.dir, prompt: input.prompt !== undefined ? input.prompt : input.readOnlyMode === "plan" ? buildPlanPrompt(question, priors.history) : buildAskPrompt(question, priors.history), configPath, verifyCommands: [], readOnly: true,
-        timeoutMs: config.attemptTimeoutMinutes * 60_000, costCeilingUsd: Math.max(0, remaining), bin: input.opencodeBin, isolatedConfigHome: emptyConfigHome, ...(config.sealAgent === true ? { seal: true, hide: [paths.home] } : {}),
+        timeoutMs: config.attemptTimeoutMinutes * 60_000, costCeilingUsd: Math.max(0, remaining), bin: input.opencodeBin, isolatedConfigHome: emptyConfigHome, ...(config.sealAgent === true ? { seal: true, hide: [paths.home] } : {}), ...(limits !== undefined ? { limits } : {}),
         ...(metered ? { requestCeiling: Math.max(1, freeCap - freeUsed) } : {}),
         onProgress: (requests: number, cost: number) => emit({ type: "progress", index: i, model: cand.model.id, round: 1, phase: "working", requests, costUsd: cost }),
       });

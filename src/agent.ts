@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KeyKeeper, type Pass } from "./keykeeper.js";
+import { limitText, type JobLimits } from "./limits.js";
 import { baseEnv, runProc } from "./proc.js";
 import { RELAY_PORT, sealed } from "./seal.js";
 import type { ModelInfo, TokenUsage } from "./types.js";
@@ -140,6 +141,8 @@ export interface AgentRun {
   seal?: boolean;
   /** Sealed: folders the agent must not see at all (ladder's own records). */
   hide?: string[];
+  /** Hold the agent and everything it starts to these limits (see limits.ts). Linux only. */
+  limits?: JobLimits;
 }
 
 export async function runAgent(run: AgentRun): Promise<AgentResult> {
@@ -215,6 +218,7 @@ async function runConfigured(run: AgentRun, socketDir?: string): Promise<AgentRe
     timeoutMs: run.timeoutMs,
     // Six minutes of silence is a service that has hung, not a model that is thinking: move on to the next one.
     idleMs: Math.min(run.timeoutMs, IDLE_MS),
+    ...(run.limits !== undefined ? { limits: { ...run.limits, watch: [run.dir, run.isolatedConfigHome] } } : {}),
     onLine: (line) => {
       const ev = parseEvent(line);
       if (ev.text !== undefined) { lastText = ev.text; allText.push(ev.text); }
@@ -235,7 +239,8 @@ async function runConfigured(run: AgentRun, socketDir?: string): Promise<AgentRe
   });
 
   let status: AgentResult["status"] = "ok";
-  if (res.aborted) status = stopReason;
+  if (res.limit !== undefined && run.limits !== undefined) { status = "error"; errorText = limitText(res.limit, run.limits); }
+  else if (res.aborted) status = stopReason;
   else if (res.timedOut) status = "timeout";
   else if (res.code !== 0 || errorText.length > 0 || requests === 0) {
     status = "error";

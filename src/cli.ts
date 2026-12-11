@@ -5,7 +5,8 @@ import { homedir, networkInterfaces } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchAccount, loadCatalog, type Account } from "./catalog.js";
-import { loadConfig, loadProjects, saveProjects } from "./config.js";
+import { jobLimits, loadConfig, loadProjects, saveProjects } from "./config.js";
+import { cpuLimited, limitsUnavailable } from "./limits.js";
 import { detectChecks } from "./detect.js";
 import { endpointModels } from "./endpoints.js";
 import { availableModels, buildLineup, nothingReadyMessage, type Lineup } from "./lineup.js";
@@ -708,7 +709,15 @@ async function cmdDoctor(config: Config, args: string[], json: boolean): Promise
  * exactly as the editor panel does, so the web app can do nothing the command
  * line cannot.
  */
-async function cmdServe(args: string[]): Promise<void> {
+async function cmdServe(args: string[], configFlag: string | undefined): Promise<void> {
+  // Found out now, not by the first person's job failing. Each job is its own process and checks again.
+  const limits = jobLimits(loadConfig(resolveConfigPath(configFlag)));
+  if (limits !== undefined) {
+    const why = limitsUnavailable();
+    if (why !== undefined) throw new Error(`${why}. (Setting "limits": "off" in the config removes the protection.)`);
+    out(`Each job is held to ${limits.memoryMb} MB of memory, ${limits.processes} processes and ${limits.diskMb} MB of files${cpuLimited() ? `, and ${limits.cpus} processor core${limits.cpus === 1 ? "" : "s"}` : ""}.`);
+    if (!cpuLimited()) out("note: the processor limit cannot be applied here (the cpu controller was not handed to ladder), so a busy job can slow the others.");
+  }
   const port = Number(flag(args, "--port") ?? process.env.LADDER_PORT ?? "4477");
   const host = flag(args, "--host") ?? "127.0.0.1";
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be a number from 1 to 65535");
@@ -788,7 +797,7 @@ async function main(): Promise<boolean> {
       case "pr": await cmdPr(rest, json); return json;
       case "login": await cmdLogin(rest, json); return json;
       case "logout": cmdLogout(json); return json;
-      case "serve": await cmdServe(rest); return json;
+      case "serve": await cmdServe(rest, configFlag); return json;
       case "clean":
         // A run in another window is using its copy; deleting it would waste what that run has spent.
         if (reservedByOthers(PATHS.run) > 0) throw new Error("a task is running. Wait for it to finish, then clean.");

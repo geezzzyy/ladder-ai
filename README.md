@@ -308,8 +308,39 @@ agent itself can be sealed. Add `"sealAgent": true` to the config:
 - models that need no key (OpenCode's built-in free ones) cannot be used
   sealed, because they need the open internet.
 
+A sealed agent is also held to limits, so one request cannot take the machine
+from everyone else. The defaults, which `"limits"` in the config changes:
+
+```json
+"limits": { "memoryMb": 1536, "cpus": 1, "processes": 512, "diskMb": 500 }
+```
+
+- memory, processor time and the number of processes are capped by the Linux
+  kernel (control groups, version 2). A job over its memory is stopped, with
+  everything it started; scratch files in `/tmp` count as memory;
+- the working copy is measured every second or two and the job is stopped
+  when it passes `diskMb`. No single file can be larger than that, but a job
+  writing many files fast can overshoot for a moment before it is stopped, so
+  leave some room on the disk;
+- time was already capped (`attemptTimeoutMinutes`, `verifyTimeoutMinutes`).
+
+The checks run under the same limits as the agent. The kernel only lets ladder
+set limits inside a control group of its own, so run it as a systemd service
+with `Delegate=yes`, as an ordinary user and never as root:
+
+```ini
+[Service]
+User=ladder
+ExecStart=/usr/bin/ladder serve --jobs 2
+Delegate=yes
+Restart=on-failure
+```
+
+Where limits are asked for and cannot be enforced, `ladder serve` says so and
+does not start. `"limits": "off"` removes them, and has to be written out.
+
 `ladder serve --jobs 3` lets three projects be worked on at once; others wait
-in line. Accounts, payments and per-person limits are not built yet, so do not
+in line. Allow `memoryMb` for each job at once, plus about 1 GB for the system. Accounts, payments and per-person limits are not built yet, so do not
 put `ladder serve` on the public internet.
 
 ## The editor panel

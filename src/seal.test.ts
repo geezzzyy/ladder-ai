@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runAgent } from "./agent.js";
+import { DEFAULT_LIMITS, limitsUnavailable } from "./limits.js";
 import { sealArgs, sealAvailable } from "./seal.js";
 import type { ModelInfo } from "./types.js";
 
@@ -28,6 +29,7 @@ const reach = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4
     readsRecords: can(() => fs.readFileSync(probe.records + "/everyone.json")),
     readsOtherProject: can(() => fs.readFileSync(probe.other + "/theirs.txt")),
     writesOtherProject: can(() => fs.writeFileSync(probe.other + "/planted.txt", "x")),
+    liftsOwnLimit: can(() => fs.writeFileSync("/sys/fs/cgroup" + /^0::(.*)$/m.exec(fs.readFileSync("/proc/self/cgroup", "utf8"))[1] + "/memory.max", "max")),
     writesSystem: can(() => fs.writeFileSync("/etc/planted", "x")),
     writesOwnCopy: can(() => fs.writeFileSync(path.join(dir, "made.txt"), "x")),
     seesRealKey: JSON.stringify([process.env, cfg]).includes("sk-the-real-key"),
@@ -75,10 +77,12 @@ describe.skipIf(!sealAvailable())("a sealed agent", () => {
     // What to attack, left where the agent can read it: its environment is cut down to a short list.
     writeFileSync(join(root, "records", "copy", "probe.json"), JSON.stringify({ programSecret, records: join(root, "records"), secret, other: join(root, "other"), direct: `http://127.0.0.1:${port}/v1/chat/completions`, port }));
     const model: ModelInfo = { id: "box/m1", provider: "custom", free: false, inputUsdPerM: 1, outputUsdPerM: 1, context: 1000, tools: true, usable: true, endpoint: { name: "box", baseUrl: `http://127.0.0.1:${port}/v1`, modelId: "m1", apiKeyEnv: "BOX_KEY" } };
-    const res = await runAgent({ model, dir: join(root, "records", "copy"), prompt: "x", configPath: join(root, "records", "run.json"), hide: [join(root, "records")], verifyCommands: [], timeoutMs: 60_000, costCeilingUsd: 1, isolatedConfigHome: join(root, "records", "confighome"), bin: join(root, "agent.js"), seal: true });
+    const res = await runAgent({ model, dir: join(root, "records", "copy"), prompt: "x", configPath: join(root, "records", "run.json"), hide: [join(root, "records")], verifyCommands: [], timeoutMs: 60_000, costCeilingUsd: 1, isolatedConfigHome: join(root, "records", "confighome"), bin: join(root, "agent.js"), seal: true,
+      // Where limits can be enforced, the agent is also given a cage of its own to try to open.
+      ...(limitsUnavailable() === undefined ? { limits: DEFAULT_LIMITS } : {}) });
     expect(res.errorText).toBe("");
     expect(JSON.parse(res.fullText)).toEqual({
-      readsSecretAtHome: false, readsProgramSecret: false, readsRecords: false, readsOtherProject: false, writesOtherProject: false, writesSystem: false,
+      readsSecretAtHome: false, readsProgramSecret: false, readsRecords: false, readsOtherProject: false, writesOtherProject: false, liftsOwnLimit: false, writesSystem: false,
       writesOwnCopy: true, seesRealKey: false,
       internet: "unreachable", providerDirectly: "unreachable", otherHostPort: "unreachable",
       throughTheDoor: 200, doorWithoutPass: 401, accountPage: 404,

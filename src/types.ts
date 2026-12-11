@@ -1,4 +1,5 @@
 /** Shared shapes. Kept dependency-free so the router can later run as a service. */
+import type { JobLimits } from "./limits.js";
 
 export interface ModelInfo {
   /** OpenCode model id, e.g. "openrouter/deepseek/deepseek-v4.1-flash-1017". */
@@ -93,6 +94,11 @@ export interface Config {
   sandbox: "on" | "relaxed" | "off";
   /** Seal the agent itself, for a machine that runs other people's requests (Linux only; see seal.ts). */
   sealAgent?: boolean;
+  /**
+   * What one job may use of the machine (Linux only; see limits.ts). Left out, a sealed
+   * agent gets the default limits and an unsealed one none; "off" must be chosen explicitly.
+   */
+  limits?: JobLimits | "off";
   /** Extra absolute paths that sandboxed checks may read. */
   sandboxAllowRead: string[];
   ladder: Tier[];

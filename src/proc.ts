@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { openCage, type JobLimits, type LimitHit } from "./limits.js";
 
 const EXIT_GRACE_MS = 150;
 
@@ -32,6 +33,8 @@ export interface ProcResult {
   aborted: boolean;
   stdout: string;
   stderr: string;
+  /** Set when the command ran into one of its limits (see limits.ts). */
+  limit?: LimitHit;
 }
 
 export interface ProcOptions {
@@ -44,6 +47,8 @@ export interface ProcOptions {
   idleMs?: number;
   /** Cap on retained output so a chatty test run cannot exhaust memory on an 8 GB machine. */
   maxBytes?: number;
+  /** Hold the command to these limits; `watch` names the folders whose size counts as its disk use. Linux only. */
+  limits?: JobLimits & { watch: string[] };
 }
 
 /**
@@ -53,7 +58,9 @@ export interface ProcOptions {
  */
 export function runProc(cmd: string, args: string[], opts: ProcOptions): Promise<ProcResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const cage = opts.limits !== undefined ? openCage(opts.limits) : undefined;
+    const [bin, argv] = cage !== undefined ? cage.wrap(cmd, args) : [cmd, args];
+    const child = spawn(bin, argv, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     const max = opts.maxBytes ?? 2_000_000;
     let stdout = "";
     let stderr = "";
@@ -63,7 +70,9 @@ export function runProc(cmd: string, args: string[], opts: ProcOptions): Promise
 
     const pid = child.pid;
     if (pid !== undefined) live.add(pid);
-    const kill = (): void => { if (pid !== undefined) killGroup(pid); };
+    // The cage reaches processes that have left the group as well.
+    const kill = (): void => { if (pid !== undefined) killGroup(pid); cage?.kill(); };
+    if (cage !== undefined && opts.limits !== undefined) cage.watch(opts.limits.watch, kill);
     const timer = setTimeout(() => { timedOut = true; kill(); }, opts.timeoutMs);
     let quiet: NodeJS.Timeout | undefined;
     const heard = (): void => {
@@ -94,7 +103,7 @@ export function runProc(cmd: string, args: string[], opts: ProcOptions): Promise
       }
     });
     child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-max); });
-    child.on("error", (err) => { clearTimeout(timer); clearTimeout(quiet); if (pid !== undefined) live.delete(pid); reject(err); });
+    child.on("error", (err) => { clearTimeout(timer); clearTimeout(quiet); cage?.close(); if (pid !== undefined) live.delete(pid); reject(err); });
     // Settle on "exit", not "close": a grandchild that has left the group can
     // hold the output pipe open for ever, and waiting for it would turn a clean
     // pass into a false timeout. After a short grace for buffered output the
@@ -108,7 +117,9 @@ export function runProc(cmd: string, args: string[], opts: ProcOptions): Promise
         child.stdout.destroy();
         child.stderr.destroy();
         if (pending.length > 0 && opts.onLine) opts.onLine(pending);
-        resolve({ code, timedOut, aborted, stdout, stderr });
+        const limit = cage?.close();
+        // Running out of processes only matters if it broke something; a command that coped has passed.
+        resolve({ code, timedOut, aborted, stdout, stderr, ...(limit !== undefined && (limit !== "processes" || code !== 0) ? { limit } : {}) });
       }, EXIT_GRACE_MS);
     });
   });

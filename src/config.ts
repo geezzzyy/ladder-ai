@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
+import { DEFAULT_LIMITS, type JobLimits } from "./limits.js";
 import type { Config, Endpoint, ProjectConfig, Tier } from "./types.js";
 
 type Json = Record<string, unknown>;
@@ -96,11 +97,34 @@ export function parseConfig(raw: unknown): Config {
     modelsPerTier: raw.modelsPerTier === undefined ? 2 : Math.max(1, Math.floor(num(raw, "modelsPerTier", "config"))),
     sandbox,
     ...(raw.sealAgent === true ? { sealAgent: true } : {}),
+    ...(raw.limits !== undefined ? { limits: parseLimits(raw.limits) } : {}),
     sandboxAllowRead,
     ladder,
     endpoints: parseEndpoints(raw.endpoints),
     ...(raw.photos !== undefined ? { photos: parsePhotos(raw.photos) } : {}),
   };
+}
+
+function parseLimits(raw: unknown): JobLimits | "off" {
+  if (raw === "off") return "off";
+  if (!isObject(raw)) throw new Error('config.limits must be "off" or an object such as { "memoryMb": 1536, "cpus": 1, "processes": 512, "diskMb": 500 }');
+  const limits = { ...DEFAULT_LIMITS };
+  for (const key of ["memoryMb", "cpus", "processes", "diskMb"] as const) {
+    if (raw[key] === undefined) continue;
+    limits[key] = num(raw, key, "config.limits");
+    // Zero would stop every job as it starts.
+    if (limits[key] <= 0) throw new Error(`config.limits.${key} must be more than 0`);
+  }
+  // Below these the agent itself cannot start, and the error would look like a broken model.
+  if (limits.memoryMb < 256) throw new Error("config.limits.memoryMb must be at least 256");
+  if (limits.processes < 64) throw new Error("config.limits.processes must be at least 64");
+  return limits;
+}
+
+/** The limits a job runs under: those in the config, or the defaults when the agent is sealed for strangers. */
+export function jobLimits(config: Config): JobLimits | undefined {
+  if (config.limits === "off") return undefined;
+  return config.limits ?? (config.sealAgent === true ? DEFAULT_LIMITS : undefined);
 }
 
 function parsePhotos(raw: unknown): NonNullable<Config["photos"]> {
