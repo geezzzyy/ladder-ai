@@ -119,6 +119,7 @@ export function openCage(limits: JobLimits): Cage {
 
   let timer: NodeJS.Timeout | undefined;
   let overDisk = false;
+  let closed: { hit: LimitHit | undefined } | undefined;
   const kill = (): void => {
     try { writeFileSync(join(dir, "cgroup.kill"), "1"); } catch { /* already removed */ }
   };
@@ -146,6 +147,7 @@ export function openCage(limits: JobLimits): Cage {
     },
     kill,
     close() {
+      if (closed !== undefined) return closed.hit;
       clearInterval(timer);
       timer = undefined;
       const hit: LimitHit | undefined = overDisk ? "disk"
@@ -158,6 +160,7 @@ export function openCage(limits: JobLimits): Cage {
         try { rmdirSync(dir); } catch { if ((tries += 1) < 40) setTimeout(remove, 250).unref(); }
       };
       remove();
+      closed = { hit };
       return hit;
     },
   };

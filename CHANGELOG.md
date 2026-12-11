@@ -32,7 +32,7 @@ Towards running it for other people (early; Linux only):
 
 - `"sealAgent": true` in the config runs the agent itself in a box with no network, an empty home folder and no project but its working copy. Its one way out is a socket to the key keeper.
 - `ladder serve --jobs <n>` works on several projects at once; the rest wait in line and are told their place.
-- A sealed agent and its checks are held to limits on memory, processor time, processes and disk (`"limits"` in the config), so one request cannot take the machine from everyone else. A job that goes over is stopped and told why. Where the limits cannot be enforced, ladder refuses to run rather than run without them.
+- A sealed agent, its checks and the browser that opens its pages are held to limits on memory, processor time, processes and disk (`"limits"` in the config), so one request cannot take the machine from everyone else. A job that goes over is stopped and told why. Where the limits cannot be enforced, ladder refuses to run rather than run without them.
 
 Fixed:
 

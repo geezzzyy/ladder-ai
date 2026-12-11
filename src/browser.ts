@@ -3,6 +3,7 @@ import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { openCage, type JobLimits } from "./limits.js";
 import { baseEnv } from "./proc.js";
 
 /**
@@ -41,6 +42,8 @@ export interface PageLook {
   blank: boolean;
   /** True if it never finished opening. */
   hung: boolean;
+  /** True if the browser was stopped while opening it, for taking more memory than a job is allowed. */
+  overMemory?: boolean;
   /** A picture of it at phone size (WebP). */
   picture?: Buffer;
 }
@@ -63,18 +66,26 @@ const late = <T>(ms: number, value: T): Promise<T> => new Promise((resolve) => {
 /**
  * Looks at each address in turn. Returns undefined if the browser itself
  * would not start, so the caller can fall back rather than blame the page.
+ * With `limits` the browser is held to them like any other part of a job:
+ * the pages are a stranger's, and a script that fills memory must not be
+ * able to take the machine with it.
  */
-export async function lookAt(browser: string, urls: string[]): Promise<PageLook[] | undefined> {
+export async function lookAt(browser: string, urls: string[], limits?: JobLimits): Promise<PageLook[] | undefined> {
   const profile = mkdtempSync(join(tmpdir(), "ladder-browser-"));
-  const child = spawn(browser, [
+  const cage = limits !== undefined ? openCage(limits) : undefined;
+  cage?.watch([profile], () => cage.kill());
+  const flags = [
     "--headless=new", "--remote-debugging-pipe", `--user-data-dir=${profile}`,
     "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking", "--disable-sync", "--disable-component-update",
     "--mute-audio", "--hide-scrollbars", "--use-mock-keychain", "--password-store=basic",
     // Nothing but this machine: a page must not be able to send anything out while it is being looked at.
     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
     "about:blank",
-  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], env: baseEnv(), detached: true });
+  ];
+  const [bin, args] = cage !== undefined ? cage.wrap(browser, flags) : [browser, flags];
+  const child = spawn(bin, args, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], env: baseEnv(), detached: true });
   const stop = (): void => {
+    cage?.kill();
     if (child.pid === undefined) return;
     try {
       process.kill(-child.pid, "SIGKILL");
@@ -114,10 +125,10 @@ export async function lookAt(browser: string, urls: string[]): Promise<PageLook[
     });
   };
 
-  try {
+  const looks: PageLook[] = [];
+  const open = async (): Promise<PageLook[] | undefined> => {
     const hello = await Promise.race([send("Browser.getVersion"), late<Message>(START_MS, { error: { message: "too slow" } })]);
     if (hello.error) return undefined;
-    const looks: PageLook[] = [];
     for (const url of urls) {
       const look = await lookAtOne(url, send, (f) => { listen = f; });
       if (!look) return undefined;
@@ -126,7 +137,19 @@ export async function lookAt(browser: string, urls: string[]): Promise<PageLook[
       if (look.hung) break;
     }
     return looks;
+  };
+  try {
+    const all = await open();
+    const hit = cage?.close();
+    if (hit === "memory") {
+      // The browser died of the page it was opening, which is the page's fault and not a reason to fall back.
+      // A page cut off that way first looks like one that never finished; say what really happened.
+      const done = looks.filter((l) => !l.hung);
+      if (done.length < urls.length) return [...done, { errors: [], blank: false, hung: false, overMemory: true }];
+    }
+    return all;
   } finally {
+    cage?.close();
     process.off("exit", stop);
     stop();
     // The browser may still be letting go of its files for a moment after it is killed.

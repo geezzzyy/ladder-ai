@@ -324,7 +324,8 @@ from everyone else. The defaults, which `"limits"` in the config changes:
   leave some room on the disk;
 - time was already capped (`attemptTimeoutMinutes`, `verifyTimeoutMinutes`).
 
-The checks run under the same limits as the agent. The kernel only lets ladder
+The checks, and the hidden browser that opens the pages, run under the same
+limits as the agent. The kernel only lets ladder
 set limits inside a control group of its own, so run it as a systemd service
 with `Delegate=yes`, as an ordinary user and never as root:
 

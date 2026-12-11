@@ -28,7 +28,7 @@ export async function verify(dir: string, commands: string[], timeoutMs: number,
   let looked: Pick<VerifyResult, "opened" | "picture"> = {};
   for (const cmd of commands) {
     if (cmd === OPENS_CHECK) {
-      const report = await checkPages(dir);
+      const report = await checkPages(dir, [], limits);
       const fresh = report.problems.filter((p) => !known.has(p.key));
       if (fresh.length > 0) return { passed: false, failedCommand: cmd, output: fresh.slice(0, 20).map((p) => `- ${p.text}`).join("\n"), timedOut: false };
       looked = { opened: report.how, ...(report.picture ? { picture: report.picture } : {}) };

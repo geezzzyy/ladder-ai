@@ -1,10 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statfsSync, statSync } from "node:fs";
+import { existsSync, writeFileSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statfsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { jobLimits, parseConfig } from "./config.js";
 import { DEFAULT_LIMITS, limitsUnavailable, limitText, type JobLimits } from "./limits.js";
 import { baseEnv, runProc } from "./proc.js";
+import { findBrowser } from "./browser.js";
+import { checkPages } from "./pagecheck.js";
 import { verify } from "./verify.js";
 
 const BASE = { budget: { perTaskUsd: 1, perDayUsd: 1 }, openRouterFreeDailyRequests: 50, attemptTimeoutMinutes: 5, verifyTimeoutMinutes: 5, roundsPerModel: 1, ladder: [{ name: "free", models: ["a/b"] }] };
@@ -99,4 +101,17 @@ describe.skipIf(limitsUnavailable() !== undefined)("a job held to limits", () =>
     expect(v.passed).toBe(false);
     expect(v.output).toContain(limitText("memory", small));
   });
+
+  it.skipIf(findBrowser() === undefined)("stops the hidden browser when a page fills memory, and blames the page", async () => {
+    writeFileSync(join(dir, "index.html"), "<!doctype html><title>t</title><h1>Hello</h1><script>const a=[];(function f(){for(let i=0;i<40;i++)a.push(new Uint8Array(4*1024*1024).fill(1));setTimeout(f,0)})()</script>");
+    const r = await checkPages(dir, [], { ...small, memoryMb: 600, processes: 512, diskMb: 300 });
+    expect(r.how).toBe("browser");
+    expect(r.problems.map((p) => p.text).join("\n")).toContain("takes more memory than is allowed");
+  }, 90_000);
+
+  it.skipIf(findBrowser() === undefined)("still opens an ordinary page with the browser held to limits", async () => {
+    writeFileSync(join(dir, "index.html"), "<!doctype html><title>t</title><h1>Hello</h1>");
+    const r = await checkPages(dir, [], { ...small, memoryMb: 1024, processes: 512, diskMb: 300 });
+    expect(r).toMatchObject({ how: "browser", problems: [] });
+  }, 90_000);
 });

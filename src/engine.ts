@@ -520,7 +520,7 @@ async function runTaskReserved(input: TaskInput): Promise<TaskResult> {
       }
       await ensureBaseline(input, ws, sandbox?.profilePath);
       const { priorPatch, pendingIncluded } = await applyPriors(ws, priors, note);
-      const known = project.verify.includes(OPENS_CHECK) ? await knownProblems(ws.dir) : undefined;
+      const known = project.verify.includes(OPENS_CHECK) ? await knownProblems(ws.dir, limits) : undefined;
 
       let failure: { command: string; output: string } | undefined;
       for (let round = 1; round <= config.roundsPerModel; round++) {

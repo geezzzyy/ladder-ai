@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { dirname, join, posix } from "node:path";
 import { Script } from "node:vm";
 import { findBrowser, lookAt } from "./browser.js";
+import type { JobLimits } from "./limits.js";
 import { resolvePreview, sendPreview } from "./preview.js";
 
 /**
@@ -157,12 +158,12 @@ export function findBlanks(dir: string, files: string[]): string[] {
 }
 
 /** What was already wrong before a model started, so it is not blamed for it. Having no page at all is never excused. */
-export async function knownProblems(dir: string): Promise<Set<string>> {
-  return new Set((await checkPages(dir)).problems.map((p) => p.key).filter((k) => k !== NO_PAGE));
+export async function knownProblems(dir: string, limits?: JobLimits): Promise<Set<string>> {
+  return new Set((await checkPages(dir, [], limits)).problems.map((p) => p.key).filter((k) => k !== NO_PAGE));
 }
 
-/** Checks that a project's pages open. `preferred` are pages just worked on, opened before the others. */
-export async function checkPages(dir: string, preferred: string[] = []): Promise<PageReport> {
+/** Checks that a project's pages open. `preferred` are pages just worked on, opened before the others. With `limits`, the browser is held to them. */
+export async function checkPages(dir: string, preferred: string[] = [], limits?: JobLimits): Promise<PageReport> {
   const pages = findPages(dir);
   if (pages.length === 0) return { problems: [problem('There is no page to open. The project needs a file called "index.html".', NO_PAGE)], how: "files" };
   const problems: PageProblem[] = [];
@@ -175,13 +176,14 @@ export async function checkPages(dir: string, preferred: string[] = []): Promise
 
   const browser = findBrowser();
   const opened = [...new Set([...pages.slice(0, 1), ...preferred.filter((p) => pages.includes(p)), ...pages])].slice(0, MAX_OPENED);
-  const looks = browser !== undefined ? await withPreview(dir, (base) => lookAt(browser, opened.map((p) => base + p.split("/").map(encodeURIComponent).join("/")))) : undefined;
+  const looks = browser !== undefined ? await withPreview(dir, (base) => lookAt(browser, opened.map((p) => base + p.split("/").map(encodeURIComponent).join("/")), limits)) : undefined;
   if (!looks) return { problems: unique(problems), how: "files" };
   looks.forEach((look, i) => {
     const page = opened[i] ?? "";
     // A page that needs something from the internet cannot get it here, so its errors prove nothing.
     if (!online.has(page)) for (const e of look.errors) problems.push(problem(`${page}: ${e}`, `${page}: ${e.replace(/ \([^()]*, line \d+\)$/, "")}`));
-    if (look.hung) problems.push(problem(`${page} never finishes opening. Look for a loop that does not end.`));
+    if (look.overMemory === true) problems.push(problem(`${page} takes more memory than is allowed while it opens${limits !== undefined ? ` (${limits.memoryMb} MB)` : ""}. Look for a loop that keeps making or keeping things.`));
+    else if (look.hung) problems.push(problem(`${page} never finishes opening. Look for a loop that does not end.`));
     else if (look.blank && !online.has(page)) problems.push(problem(`${page} opens but shows nothing.`));
   });
   const picture = looks[0]?.picture;
