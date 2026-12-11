@@ -341,8 +341,51 @@ Where limits are asked for and cannot be enforced, `ladder serve` says so and
 does not start. `"limits": "off"` removes them, and has to be written out.
 
 `ladder serve --jobs 3` lets three projects be worked on at once; others wait
-in line. Allow `memoryMb` for each job at once, plus about 1 GB for the system. Accounts, payments and per-person limits are not built yet, so do not
-put `ladder serve` on the public internet.
+in line. Allow `memoryMb` for each job at once, plus about 1 GB for the system.
+
+### Accounts
+
+Add `"hosted"` to the config and `ladder serve` stops using a pairing code:
+each person signs in with their email address and a code sent to it, and has
+projects, conversations and spending of their own.
+
+```json
+"hosted": {
+  "nairaPerUsd": 1600,
+  "margin": 1.3,
+  "freeDailyNaira": 80,
+  "freeDailyTotalNaira": 2400,
+  "publicUrl": "https://app.example.com",
+  "mailFrom": "Ladder AI <signin@example.com>"
+}
+```
+
+- **Kept apart.** Each account is a folder of its own under
+  `~/.ladder/people/`, laid out like a personal ladder, and every command for
+  a person runs in theirs. Sealed jobs and their checks cannot see the home
+  folder at all, so one person's job cannot read another's work. Ladder
+  refuses to start in this mode without `"sealAgent": true`, job limits, the
+  sandbox, and its records inside the home folder of the user it runs as.
+- **Signing in.** No passwords. Codes last ten minutes, work once, stop after
+  five wrong guesses, and are limited per address and per computer. Codes and
+  sessions are stored only as hashes. Email goes through
+  [Resend](https://resend.com): put `RESEND_API_KEY` in `~/.ladder/.env`.
+  Without it the codes are printed in the terminal, for trying it out.
+- **Spending.** Each person may use `freeDailyNaira` a day without paying;
+  what they have paid for is spent after that and does not lapse. A task's
+  budget is what the person has left when it starts, and with nothing left
+  only models that cost nothing are tried. People are charged what the models
+  cost, at `nairaPerUsd`, times `margin`. `freeDailyTotalNaira` caps what
+  everyone's free use together may cost you in a day. Money is kept in whole
+  kobo, and every change to a balance is a dated line saying why.
+- **One task each at a time**, and up to twelve projects each.
+- **Encryption.** Ladder listens on this computer only; put a proxy that
+  does https in front of it (Caddy does this in two lines) and name the
+  address in `publicUrl`.
+
+Taking payments is not built yet, and there is no way yet for a person to
+delete their account from the app, so this is for a pilot with people you
+know, not the public.
 
 ## The editor panel
 

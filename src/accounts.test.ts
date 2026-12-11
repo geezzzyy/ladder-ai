@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -92,6 +92,7 @@ describe("signing in", () => {
     const code = a.newCode("ada@example.com");
     const s = a.signIn("ada@example.com", code);
     a.close();
+    expect(statSync(join(dir, "people.db")).mode & 0o077).toBe(0);
     const raw = ["people.db", "people.db-wal"].map((f) => { try { return readFileSync(join(dir, f), "latin1"); } catch { return ""; } }).join("");
     expect(raw).toContain("ada@example.com");
     expect(raw).not.toContain(s?.token ?? "none");

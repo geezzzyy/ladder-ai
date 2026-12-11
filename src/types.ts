@@ -99,6 +99,8 @@ export interface Config {
    * agent gets the default limits and an unsealed one none; "off" must be chosen explicitly.
    */
   limits?: JobLimits | "off";
+  /** Set to run ladder for other people, each with an account (see accounts.ts). Money is in naira. */
+  hosted?: Hosted;
   /** Extra absolute paths that sandboxed checks may read. */
   sandboxAllowRead: string[];
   ladder: Tier[];
@@ -140,4 +142,19 @@ export interface ModelStats {
   attempts: number;
   passes: number;
   avgCostUsd: number;
+}
+
+export interface Hosted {
+  /** What a dollar of model use costs in naira today. */
+  nairaPerUsd: number;
+  /** What people are charged over cost: 1.3 is cost plus 30%. Never below 1. */
+  margin: number;
+  /** What each person may use a day without paying. */
+  freeDailyNaira: number;
+  /** What everyone's free use together may cost in a day; past it only paid balances are spent. */
+  freeDailyTotalNaira: number;
+  /** The https address people reach it at, when a proxy in front adds the encryption. */
+  publicUrl?: string;
+  /** Who sign-in emails come from, e.g. "Ladder AI <signin@example.com>". */
+  mailFrom?: string;
 }

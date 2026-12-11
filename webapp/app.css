@@ -91,7 +91,7 @@ code { background: var(--side); padding: 1px 5px; border-radius: 5px; }
 .blank { display: grid; gap: 10px; }
 .blank label { display: grid; gap: 4px; font-size: 14px; font-weight: 500; }
 .blank label::first-letter { text-transform: uppercase; }
-input[type="text"], .field { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 16px; font-weight: 400; }
+input[type="text"], input[type="email"], .field { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 16px; font-weight: 400; }
 .pics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; }
 .pics button { position: relative; aspect-ratio: 1; padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: #fff; overflow: hidden; }
 .pics img { width: 100%; height: 100%; object-fit: contain; }
@@ -160,6 +160,7 @@ dl.today small { grid-column: 1 / -1; color: var(--soft); font-size: 13px; }
 .pair form { display: grid; gap: 14px; width: 100%; max-width: 400px; }
 .pair h1 { font-size: 26px; letter-spacing: -0.02em; }
 .pair input { min-height: 56px; text-align: center; text-transform: uppercase; font: 600 24px ui-monospace, Menlo, monospace; letter-spacing: 0.2em; }
+.pair input[type="email"] { text-align: left; text-transform: none; font: inherit; font-size: 16px; font-weight: 400; letter-spacing: 0; }
 
 .narrow, .phone-only { display: none; }
 @media (max-width: 1080px) {

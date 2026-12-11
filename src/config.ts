@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import { DEFAULT_LIMITS, type JobLimits } from "./limits.js";
-import type { Config, Endpoint, ProjectConfig, Tier } from "./types.js";
+import type { Config, Endpoint, Hosted, ProjectConfig, Tier } from "./types.js";
 
 type Json = Record<string, unknown>;
 
@@ -98,11 +98,34 @@ export function parseConfig(raw: unknown): Config {
     sandbox,
     ...(raw.sealAgent === true ? { sealAgent: true } : {}),
     ...(raw.limits !== undefined ? { limits: parseLimits(raw.limits) } : {}),
+    ...(raw.hosted !== undefined ? { hosted: parseHosted(raw.hosted) } : {}),
     sandboxAllowRead,
     ladder,
     endpoints: parseEndpoints(raw.endpoints),
     ...(raw.photos !== undefined ? { photos: parsePhotos(raw.photos) } : {}),
   };
+}
+
+function parseHosted(raw: unknown): Hosted {
+  if (!isObject(raw)) throw new Error("config.hosted must be an object");
+  const hosted: Hosted = {
+    nairaPerUsd: num(raw, "nairaPerUsd", "config.hosted"),
+    margin: raw.margin === undefined ? 1.3 : num(raw, "margin", "config.hosted"),
+    freeDailyNaira: num(raw, "freeDailyNaira", "config.hosted"),
+    freeDailyTotalNaira: num(raw, "freeDailyTotalNaira", "config.hosted"),
+  };
+  // A rate of zero would make everything free; a margin under 1 sells below cost.
+  if (hosted.nairaPerUsd < 100) throw new Error("config.hosted.nairaPerUsd must be today's rate, such as 1600");
+  if (hosted.margin < 1 || hosted.margin > 3) throw new Error("config.hosted.margin must be from 1 (at cost) to 3");
+  if (raw.publicUrl !== undefined) {
+    if (typeof raw.publicUrl !== "string" || !URL.canParse(raw.publicUrl) || new URL(raw.publicUrl).protocol !== "https:") throw new Error("config.hosted.publicUrl must be an https address, such as https://app.example.com");
+    hosted.publicUrl = raw.publicUrl;
+  }
+  if (raw.mailFrom !== undefined) {
+    if (typeof raw.mailFrom !== "string" || !raw.mailFrom.includes("@")) throw new Error('config.hosted.mailFrom must be a sender, such as "Ladder AI <signin@example.com>"');
+    hosted.mailFrom = raw.mailFrom;
+  }
+  return hosted;
 }
 
 function parseLimits(raw: unknown): JobLimits | "off" {

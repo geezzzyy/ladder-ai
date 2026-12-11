@@ -6,7 +6,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchAccount, loadCatalog, type Account } from "./catalog.js";
 import { jobLimits, loadConfig, loadProjects, saveProjects } from "./config.js";
+import { Accounts } from "./accounts.js";
 import { cpuLimited, limitsUnavailable } from "./limits.js";
+import { resendSender } from "./mail.js";
+import { inside } from "./seal.js";
 import { detectChecks } from "./detect.js";
 import { endpointModels } from "./endpoints.js";
 import { availableModels, buildLineup, nothingReadyMessage, type Lineup } from "./lineup.js";
@@ -19,7 +22,7 @@ import { reserve, reservedByOthers } from "./reserve.js";
 import { sandboxAvailable, sandboxHelp, writeSandbox } from "./sandbox.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
 import { buildDrawPrompt, findDrawings, findPicture, HOW_MANY, keepPictures, makePhotos, PhotoError, putInProject, type Picture } from "./pictures.js";
-import { createLadderServer } from "./serve.js";
+import { createLadderServer, type AccountsOptions, type Space } from "./serve.js";
 import { adoptFolder, createProject, goToVersion, listVersions, projectsFolder, savePoint } from "./starter.js";
 import type { AttemptRecord, Config, ProjectConfig } from "./types.js";
 import { verify } from "./verify.js";
@@ -709,9 +712,47 @@ async function cmdDoctor(config: Config, args: string[], json: boolean): Promise
  * exactly as the editor panel does, so the web app can do nothing the command
  * line cannot.
  */
+/** One person's folder on a ladder run for other people: the same layout as a personal ladder, one each. */
+function spaceAt(home: string, configPath: string): Space {
+  const paths = pathsUnder(home);
+  return {
+    projects: () => loadProjects(paths.projects),
+    results: (project) => listResults(paths, project),
+    feedsDir: join(home, "feeds"),
+    picturesDir: join(home, "pictures"),
+    spending: () => readLedger(paths.ledger),
+    env: { LADDER_HOME: home, LADDER_PROJECTS_DIR: join(home, "projects"), LADDER_CONFIG: configPath },
+  };
+}
+
+/** Everything `ladder serve` needs to take strangers in, or an error saying what is missing. Nothing here has a safe fallback. */
+function hostedAccounts(config: Config, configPath: string): AccountsOptions {
+  const hosted = config.hosted;
+  if (hosted === undefined) throw new Error("config.hosted is not set");
+  if (config.sealAgent !== true) throw new Error('running ladder for other people needs "sealAgent": true in the config: without it a stranger\'s request could read this machine\'s files.');
+  if (jobLimits(config) === undefined) throw new Error('running ladder for other people needs job limits; remove "limits": "off" from the config.');
+  if (config.sandbox !== "on") throw new Error('running ladder for other people needs "sandbox": "on" in the config.');
+  // Both the seal and the checks' sandbox empty out the home folder, which is what keeps one person's files from another's job.
+  if (!inside(realpathSync(homedir()), existsSync(PATHS.home) ? realpathSync(PATHS.home) : PATHS.home)) throw new Error(`running ladder for other people needs its records inside the home folder of the user it runs as, and ${PATHS.home} is not. Unset LADDER_HOME, or point it inside ${homedir()}.`);
+  const key = process.env.RESEND_API_KEY;
+  if (hosted.publicUrl !== undefined && (key === undefined || hosted.mailFrom === undefined)) throw new Error(`sign-in codes are sent by email, and that is not set up: put RESEND_API_KEY in ${join(PATHS.home, ".env")} and "mailFrom" in config.hosted.`);
+  if (key === undefined || hosted.mailFrom === undefined) out("Sign-in codes will be printed here instead of emailed (no RESEND_API_KEY or mailFrom): for trying it out on this computer only.");
+  const people = join(PATHS.home, "people");
+  return {
+    store: new Accounts(join(PATHS.home, "people.db"), { freeDailyKobo: Math.round(hosted.freeDailyNaira * 100), freeDailyTotalKobo: Math.round(hosted.freeDailyTotalNaira * 100) }),
+    sendCode: key !== undefined && hosted.mailFrom !== undefined ? resendSender(key, hosted.mailFrom) : async (email, code) => { out(`Sign-in code for ${email}: ${code}`); },
+    // The id is ours (see accounts.ts), never anything a person typed, so it is safe as a folder name.
+    space: (id) => spaceAt(join(people, id), configPath),
+    koboPerUsd: hosted.nairaPerUsd * 100 * hosted.margin,
+    ...(hosted.publicUrl !== undefined ? { publicUrl: hosted.publicUrl } : {}),
+  };
+}
+
 async function cmdServe(args: string[], configFlag: string | undefined): Promise<void> {
   // Found out now, not by the first person's job failing. Each job is its own process and checks again.
-  const limits = jobLimits(loadConfig(resolveConfigPath(configFlag)));
+  const configPath = resolveConfigPath(configFlag);
+  const config = loadConfig(configPath);
+  const limits = jobLimits(config);
   if (limits !== undefined) {
     const why = limitsUnavailable();
     if (why !== undefined) throw new Error(`${why}. (Setting "limits": "off" in the config removes the protection.)`);
@@ -723,8 +764,12 @@ async function cmdServe(args: string[], configFlag: string | undefined): Promise
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be a number from 1 to 65535");
   const local = host === "127.0.0.1" || host === "localhost" || host === "::1";
   mkdirSync(PATHS.run, { recursive: true });
+  // Sign-in cookies and people's work must not cross the network in the clear: the proxy in front adds the encryption.
+  if (config.hosted !== undefined && !local) throw new Error("a ladder run for other people listens on this computer only (leave out --host) and is reached through an https proxy in front of it; see the README.");
+  const accounts = config.hosted !== undefined ? hostedAccounts(config, configPath) : undefined;
   const server = createLadderServer({
     host,
+    ...(accounts !== undefined ? { accounts } : {}),
     cli: { cmd: process.execPath, pre: [fileURLToPath(import.meta.url)] },
     webRoot: join(ROOT, "webapp"),
     picturesDir: PICTURES,
@@ -735,6 +780,7 @@ async function cmdServe(args: string[], configFlag: string | undefined): Promise
     sessionFile: join(PATHS.run, "web-sessions.json"),
     onCode: (code) => out(`Pairing code: ${code}   (works once; a new one appears here after each use)`),
   });
+  if (accounts !== undefined) server.on("close", () => accounts.store.close());
   await new Promise<void>((done, fail) => {
     server.once("error", (err: NodeJS.ErrnoException) => fail(err.code === "EADDRINUSE" ? new Error(`port ${port} is already in use. Pick another with --port.`) : err));
     server.listen(port, host, done);
@@ -744,7 +790,8 @@ async function cmdServe(args: string[], configFlag: string | undefined): Promise
   const lan = Object.values(networkInterfaces()).flatMap((list) => list ?? []).filter((a) => a.family === "IPv4" && !a.internal).map((a) => a.address);
   const shown = everyAddress ? (lan.length > 0 ? lan : ["127.0.0.1"]) : [host.includes(":") ? `[${host}]` : host];
   out(`\nLadder is open at ${shown.map((a) => `http://${a}:${port}`).join("  or  ")}`);
-  if (local) out("Only this computer can reach it. To use it from a phone on the same Wi-Fi: ladder serve --host 0.0.0.0");
+  if (accounts !== undefined) out(accounts.publicUrl !== undefined ? `People sign in at ${accounts.publicUrl} with their email address.` : "People sign in with their email address. Set hosted.publicUrl once an https proxy is in front.");
+  else if (local) out("Only this computer can reach it. To use it from a phone on the same Wi-Fi: ladder serve --host 0.0.0.0");
   else out("WARNING: other devices on your network can reach this, and the connection is not encrypted.\nUse it only on a network you trust (your home Wi-Fi), never on public Wi-Fi.");
   out("Press Ctrl-C to stop.");
   await new Promise<void>((done) => {
@@ -804,6 +851,9 @@ async function main(): Promise<boolean> {
         out(`Removed ${pruneWorkspaces(PATHS.workspaces, new Date(), 0)} leftover working copies.`); return json;
     }
     const config = loadConfig(resolveConfigPath(configFlag));
+    // Set by a ladder that runs for other people: what this person has left to spend. It can only lower the budget.
+    const cap = process.env.LADDER_TASK_CAP_USD !== undefined ? Number(process.env.LADDER_TASK_CAP_USD) : undefined;
+    if (cap !== undefined && Number.isFinite(cap)) config.budget.perTaskUsd = Math.max(0, Math.min(config.budget.perTaskUsd, cap));
     switch (cmd) {
       case "run": await cmdRun(config, rest, json, threadId, "run"); return json;
       case "ask": await cmdRun(config, rest, json, threadId, "ask"); return json;

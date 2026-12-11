@@ -4,12 +4,13 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { Accounts, cleanEmail, TooSoon, type Account } from "./accounts.js";
 import type { SavedResult } from "./engine.js";
 import { advance, Feeds, newTurn, settled, type FeedTurn } from "./feed.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
 import { findPicture, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
-import type { ProjectConfig } from "./types.js";
+import type { AttemptRecord, ProjectConfig } from "./types.js";
 
 /**
  * The web app's server: a small JSON API in front of the same commands the
@@ -19,20 +20,42 @@ import type { ProjectConfig } from "./types.js";
  * this machine, so nothing but the pairing screen works without a session,
  * and a session is only given for the one-time code printed in the terminal.
  */
-export interface ServeOptions {
+/** One person's projects and records. On your own computer there is one; run for other people, one each. */
+export interface Space {
+  projects: () => Record<string, ProjectConfig>;
+  results: (project: string) => SavedResult[];
+  /** Where each project's conversation is kept. Left out: kept only while running. */
+  feedsDir?: string;
+  /** Where pictures wait to be chosen from. Left out: there are none. */
+  picturesDir?: string;
+  /** Added to the environment of every ladder command run for this space (which folder is theirs). */
+  env?: Record<string, string>;
+  /** Everything this space has spent, oldest first. Needed only where people are charged. */
+  spending?: () => AttemptRecord[];
+}
+
+/** Running ladder for other people: each signs in with their email address and has a space of their own. */
+export interface AccountsOptions {
+  store: Accounts;
+  /** Sends a sign-in code to its address. */
+  sendCode: (email: string, code: string) => Promise<void>;
+  space: (accountId: string) => Space;
+  /** What a person is charged, in kobo, for each dollar their work costs: the exchange rate and the margin together. */
+  koboPerUsd: number;
+  /** The address people reach this at (https://…), when it sits behind a proxy that adds the encryption. */
+  publicUrl?: string;
+}
+
+export interface ServeOptions extends Space {
   host: string;
   /** How to start the ladder command line (the program, then arguments that come first). */
   cli: { cmd: string; pre: string[] };
   /** Folder holding index.html, app.js, app.css and icon.svg. */
   webRoot: string;
-  projects: () => Record<string, ProjectConfig>;
-  results: (project: string) => SavedResult[];
+  /** Set to run for other people. Left out: one space, reached with the pairing code from the terminal. */
+  accounts?: AccountsOptions;
   /** How many tasks may run at once; the rest wait in line. Left out: one. */
   jobs?: number;
-  /** Where each project's conversation is kept. Left out: kept only while running. */
-  feedsDir?: string;
-  /** Where pictures wait to be chosen from. Left out: there are none. */
-  picturesDir?: string;
   /** Where paired devices are remembered, so restarting the server does not sign every phone out. Left out: remembered only while running. */
   sessionFile?: string;
   /** Told the pairing code at start, and again whenever it is replaced. */
@@ -82,13 +105,22 @@ function hostName(header: string | undefined): string {
 
 /** One message being worked on, or waiting its turn. `child` is set once it has started. */
 interface Job {
+  /** Whose it is, and the name it is filed under: the same project name in two spaces is two projects. */
+  who: Who;
+  key: string;
   project: string;
   args: string[];
   turn: FeedTurn;
   child?: ChildProcess;
 }
 
+/** Whoever a request comes from, once that is known. `id` is "" for the one space of a personal ladder. */
+interface Who { id: string; space: Space; account?: Account; token: string }
+
 const MAX_PREVIEWS = 200;
+/** Each project can hold as much as one job may write, so a person's projects are counted. */
+const MAX_PROJECTS_EACH = 12;
+const SIGN_INS_PER_HOUR = 12;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The caller sent something unusable; distinct from the server itself failing. */
@@ -120,8 +152,38 @@ export function createLadderServer(opts: ServeOptions): Server {
   const everyAddress = opts.host === "0.0.0.0" || opts.host === "::";
   const fixedHosts = allowedHosts(opts.host);
   const hosts = (): Set<string> => (everyAddress ? allowedHosts(opts.host) : fixedHosts);
-  opts.onCode(code);
-  const feeds = new Feeds(opts.feedsDir);
+  const accounts = opts.accounts;
+  const publicUrl = accounts?.publicUrl !== undefined ? new URL(accounts.publicUrl) : undefined;
+  if (accounts === undefined) opts.onCode(code);
+  const feedsBy = new Map<string, Feeds>();
+  const feedsOf = (who: Who): Feeds => {
+    let f = feedsBy.get(who.id);
+    if (f === undefined) { f = new Feeds(who.space.feedsDir); feedsBy.set(who.id, f); }
+    return f;
+  };
+  const spaces = new Map<string, Space>();
+  const spaceOf = (id: string): Space => {
+    let sp = spaces.get(id);
+    if (sp === undefined && accounts !== undefined) { sp = accounts.space(id); spaces.set(id, sp); }
+    return sp ?? opts;
+  };
+  /** Sign-in codes asked for from each address in the last hour: one computer must not be able to send mail to thousands. */
+  const codeAsks = new Map<string, number[]>();
+  const kobo = (usd: number): number => Math.ceil(usd * (accounts?.koboPerUsd ?? 0));
+
+  /** Takes from the person whatever their space has spent since they were last charged. */
+  const settle = (who: Who): void => {
+    if (accounts === undefined || who.account === undefined || who.space.spending === undefined) return;
+    try {
+      const records = who.space.spending();
+      const fresh = records.slice(accounts.store.chargedLines(who.id));
+      if (fresh.length === 0) return;
+      accounts.store.charge(who.id, kobo(fresh.reduce((sum, r) => sum + r.costUsd, 0)), records.length, fresh[fresh.length - 1]?.project ?? "");
+    } catch (err) {
+      // Never silently: work that is not charged for is the service's money.
+      process.stderr.write(`warning: could not charge account ${who.id} (${err instanceof Error ? err.message : String(err)}); it will be tried again after their next task.\n`);
+    }
+  };
 
   // One task per project at a time, and only so many at once: a model's work is heavy, and the machine is shared.
   const jobs = new Map<string, Job>();
@@ -131,9 +193,13 @@ export function createLadderServer(opts: ServeOptions): Server {
   const placeInLine = (): void => { waiting.forEach((j, i) => { j.turn.stage = i === 0 ? "Next in line" : `Waiting in line: ${i} ahead of you`; }); };
 
   function begin(job: Job): void {
-    const { turn, project: name } = job;
+    const { turn, project: name, who } = job;
+    const feeds = feedsOf(who);
     turn.stage = "Starting";
-    const child = spawn(opts.cli.cmd, [...opts.cli.pre, ...job.args], { stdio: ["ignore", "pipe", "pipe"] });
+    // The budget is what the person has left when the task starts. With nothing left, only models that cost nothing are tried.
+    const left = accounts !== undefined && who.account !== undefined ? accounts.store.allowance(who.id) : undefined;
+    const cap = left !== undefined && accounts !== undefined ? { LADDER_TASK_CAP_USD: ((left.freeKobo + left.balanceKobo) / accounts.koboPerUsd).toFixed(6) } : {};
+    const child = spawn(opts.cli.cmd, [...opts.cli.pre, ...job.args], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...who.space.env, ...cap } });
     job.child = child;
     let rest = "";
     let stderr = "";
@@ -153,10 +219,11 @@ export function createLadderServer(opts: ServeOptions): Server {
     });
     child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2000); });
     const finish = (failure?: string): void => {
-      if (jobs.get(name) !== job) return;
+      if (jobs.get(job.key) !== job) return;
       // The process ended without saying how: say so, so the app is not left waiting.
       if (!settled(turn)) { advance(turn, { type: "error", message: failure ?? (stderr.trim().split("\n").pop() || "The run ended unexpectedly.") }, new Date()); feeds.save(name); }
-      jobs.delete(name);
+      jobs.delete(job.key);
+      settle(who);
       const next = waiting.shift();
       if (next) begin(next);
       placeInLine();
@@ -170,20 +237,20 @@ export function createLadderServer(opts: ServeOptions): Server {
    * preview.ts), so knowing its address is what lets it be fetched: the
    * address is as hard to guess as a password, and is only told to a paired device.
    */
-  const previews = new Map<string, { project: string; run: string | undefined }>();
-  const previewToken = (name: string, runId: string | undefined): string => {
-    for (const [t, p] of previews) if (p.project === name && p.run === runId) return t;
+  const previews = new Map<string, { owner: string; project: string; run: string | undefined }>();
+  const previewToken = (who: Who, name: string, runId: string | undefined): string => {
+    for (const [t, p] of previews) if (p.owner === who.id && p.project === name && p.run === runId) return t;
     if (previews.size >= MAX_PREVIEWS) previews.delete(previews.keys().next().value ?? "");
     const token = randomBytes(24).toString("hex");
-    previews.set(token, { project: name, run: runId });
+    previews.set(token, { owner: who.id, project: name, run: runId });
     return token;
   };
   /** What a preview shows: the project as it is, or with a proposed change laid over it. */
-  const previewSource = (name: string, runId: string | undefined): PreviewSource | undefined => {
-    const found = project(name);
+  const previewSource = (space: Space, name: string, runId: string | undefined): PreviewSource | undefined => {
+    const found = project(space, name);
     if (!found || !found[1].verify.includes(OPENS_CHECK)) return undefined;
     if (runId === undefined) return { root: found[1].path };
-    const result = opts.results(name).find((r) => r.runId === runId);
+    const result = space.results(name).find((r) => r.runId === runId);
     return result ? { root: found[1].path, proposal: { dir: result.afterDir, deleted: result.files.filter((f) => f.status === "deleted").map((f) => f.path) } } : undefined;
   };
 
@@ -192,15 +259,23 @@ export function createLadderServer(opts: ServeOptions): Server {
     res.end(body === undefined ? "" : JSON.stringify(body));
   };
 
-  const session = (req: IncomingMessage): string | undefined => {
+  /** Who is asking, or undefined if nobody this server knows. */
+  const session = (req: IncomingMessage): Who | undefined => {
     const cookie = (req.headers.cookie ?? "").split(";").map((c) => c.trim()).find((c) => c.startsWith("ladder_session="));
     const token = cookie?.slice("ladder_session=".length);
     if (token === undefined) return undefined;
+    if (accounts !== undefined) {
+      const account = accounts.store.bySession(token);
+      return account && { id: account.id, space: spaceOf(account.id), account, token };
+    }
     const until = sessions.get(digest(token));
     if (until === undefined) return undefined;
     if (until <= Date.now()) { sessions.delete(digest(token)); keepSessions(); return undefined; }
-    return token;
+    return { id: "", space: opts, token };
   };
+  // Behind a proxy every request arrives from the proxy; it passes the real address on in this header.
+  const caller = (req: IncomingMessage): string => (publicUrl !== undefined ? String(req.headers["x-forwarded-for"] ?? "").split(",").pop()?.trim() : undefined) || req.socket.remoteAddress || "";
+  const cookieFor = (token: string, seconds: number): string => `ladder_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${publicUrl?.protocol === "https:" ? "; Secure" : ""}`;
 
   const readJson = (req: IncomingMessage): Promise<Record<string, unknown>> =>
     new Promise((resolve, reject) => {
@@ -224,9 +299,9 @@ export function createLadderServer(opts: ServeOptions): Server {
     });
 
   /** Runs a ladder command that answers with one JSON object on its last line. */
-  const cliJson = (args: string[], timeoutMs = 120_000): Promise<Record<string, unknown>> =>
+  const cliJson = (space: Space, args: string[], timeoutMs = 120_000): Promise<Record<string, unknown>> =>
     new Promise((resolve, reject) => {
-      execFile(opts.cli.cmd, [...opts.cli.pre, ...args], { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: "utf8" }, (err, stdout, stderr) => {
+      execFile(opts.cli.cmd, [...opts.cli.pre, ...args], { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", env: { ...process.env, ...space.env } }, (err, stdout, stderr) => {
         try {
           const parsed = JSON.parse(stdout.trim().split("\n").pop() ?? "") as Record<string, unknown>;
           if (parsed.type === "error") reject(new Error(String(parsed.message)));
@@ -237,9 +312,9 @@ export function createLadderServer(opts: ServeOptions): Server {
       });
     });
 
-  const project = (name: unknown): [string, ProjectConfig] | undefined => {
+  const project = (space: Space, name: unknown): [string, ProjectConfig] | undefined => {
     if (typeof name !== "string" || !NAME.test(name)) return undefined;
-    const p = opts.projects()[name];
+    const p = space.projects()[name];
     return p ? [name, p] : undefined;
   };
 
@@ -250,7 +325,44 @@ export function createLadderServer(opts: ServeOptions): Server {
   async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const route = `${req.method ?? "GET"} ${url.pathname}`;
 
-    if (route === "GET /api/me") return send(res, 200, { paired: session(req) !== undefined });
+    if (route === "GET /api/me") {
+      const me = session(req);
+      if (accounts === undefined) return send(res, 200, { paired: me !== undefined });
+      // What each person has left is shown in naira: it is what they pay in.
+      return send(res, 200, { paired: me !== undefined, accounts: true, ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd } : {}) });
+    }
+    if (accounts !== undefined && route === "POST /api/signin/start") {
+      const email = cleanEmail((await readJson(req)).email);
+      if (email === undefined) return send(res, 400, { error: "That does not look like an email address." });
+      const from = caller(req);
+      const recent = (codeAsks.get(from) ?? []).filter((t) => t > Date.now() - 3_600_000);
+      if (recent.length >= SIGN_INS_PER_HOUR) return send(res, 429, { error: "Too many codes have been asked for from here. Try again in an hour." });
+      codeAsks.set(from, [...recent, Date.now()]);
+      if (codeAsks.size > 10_000) for (const [k, v] of codeAsks) if (v.every((t) => t <= Date.now() - 3_600_000)) codeAsks.delete(k);
+      let made: string;
+      try {
+        made = accounts.store.newCode(email);
+      } catch (err) {
+        if (err instanceof TooSoon) return send(res, 429, { error: err.message });
+        throw err;
+      }
+      try {
+        await accounts.sendCode(email, made);
+      } catch (err) {
+        process.stderr.write(`warning: could not send a sign-in code (${err instanceof Error ? err.message : String(err)})\n`);
+        return send(res, 502, { error: "The code could not be sent just now. Try again in a minute." });
+      }
+      return send(res, 200, { sent: true });
+    }
+    if (accounts !== undefined && route === "POST /api/signin/finish") {
+      const body = await readJson(req);
+      const email = cleanEmail(body.email);
+      const signed = email !== undefined && typeof body.code === "string" && body.code.length <= 12 ? accounts.store.signIn(email, body.code) : undefined;
+      // The same answer whatever was wrong, so nothing is learned about which addresses have accounts.
+      if (!signed) return send(res, 401, { error: "That code is not right, or it has run out. Ask for a new one." });
+      return send(res, 200, { paired: true }, { "Set-Cookie": cookieFor(signed.token, SESSION_DAYS * 86400) });
+    }
+    if (accounts !== undefined && route === "POST /api/pair") return send(res, 404, { error: "Not found." });
     if (route === "POST /api/pair") {
       const body = await readJson(req);
       const given = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
@@ -267,59 +379,65 @@ export function createLadderServer(opts: ServeOptions): Server {
       const token = randomBytes(32).toString("base64url");
       sessions.set(digest(token), Date.now() + SESSION_DAYS * 86_400_000);
       keepSessions();
-      return send(res, 200, { paired: true }, { "Set-Cookie": `ladder_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_DAYS * 86400}` });
+      return send(res, 200, { paired: true }, { "Set-Cookie": cookieFor(token, SESSION_DAYS * 86400) });
     }
 
     if (route === "POST /api/unpair") {
-      const token = session(req);
-      if (token !== undefined) { sessions.delete(digest(token)); keepSessions(); }
-      return send(res, 200, { paired: false }, { "Set-Cookie": "ladder_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0" });
+      const me = session(req);
+      if (me !== undefined && accounts !== undefined) accounts.store.signOut(me.token);
+      else if (me !== undefined) { sessions.delete(digest(me.token)); keepSessions(); }
+      return send(res, 200, { paired: false }, { "Set-Cookie": cookieFor("", 0) });
     }
-    if (session(req) === undefined) return send(res, 401, { error: "Not connected. Enter the code from the terminal." });
+    const who = session(req);
+    if (who === undefined) return send(res, 401, { error: accounts !== undefined ? "Not signed in." : "Not connected. Enter the code from the terminal." });
+    // From here on, everything is looked up in the asker's own space: another person's project does not exist for them.
+    const space = who.space;
+    const feeds = feedsOf(who);
+    const keyOf = (name: string): string => `${who.id}/${name}`;
 
     if (route === "GET /api/projects") {
-      return send(res, 200, { projects: Object.entries(opts.projects()).map(([name, p]) => publicProject(name, p)) });
+      return send(res, 200, { projects: Object.entries(space.projects()).map(([name, p]) => publicProject(name, p)) });
     }
     if (route === "GET /api/status") {
-      const found = project(url.searchParams.get("project"));
+      const found = project(space, url.searchParams.get("project"));
       if (!found) return send(res, 404, { error: "No such project." });
-      const status = await cliJson(["status", "--json", "--path", found[1].path]);
+      const status = await cliJson(space, ["status", "--json", "--path", found[1].path]);
       const pending = Array.isArray(status.pending) ? (status.pending as SavedResult[]).map(publicResult) : [];
       const proj = publicProject(found[0], found[1]);
       return send(res, 200, { ...status, project: proj, pending, busy: false });
     }
     if (route === "GET /api/feed") {
-      const found = project(url.searchParams.get("project"));
+      const found = project(space, url.searchParams.get("project"));
       if (!found) return send(res, 404, { error: "No such project." });
-      const saved = new Map(opts.results(found[0]).map((r) => [r.runId, r]));
+      const saved = new Map(space.results(found[0]).map((r) => [r.runId, r]));
       // What became of each change is looked up now, not remembered: it may have been applied or undone from a terminal.
       const turns = feeds.turns(found[0]).slice(-60).map((t) => {
         const id = typeof t.result?.runId === "string" ? t.result.runId : undefined;
         const now = id !== undefined ? saved.get(id) : undefined;
         return id === undefined ? t : { ...t, result: { ...t.result, state: now ? (now.applied ? "kept" : "waiting") : "gone" } };
       });
-      return send(res, 200, { turns, busy: false, working: jobs.has(found[0]) });
+      return send(res, 200, { turns, busy: false, working: jobs.has(keyOf(found[0])) });
     }
     if (route === "GET /api/versions") {
-      const found = project(url.searchParams.get("project"));
+      const found = project(space, url.searchParams.get("project"));
       if (!found || found[1].managed !== true) return send(res, 404, { error: "This project has no versions here." });
-      return send(res, 200, { versions: (await cliJson(["versions", "--json", found[0]])).versions });
+      return send(res, 200, { versions: (await cliJson(space, ["versions", "--json", found[0]])).versions });
     }
     if (route === "GET /api/diff") {
-      const found = project(url.searchParams.get("project"));
-      const result = found ? opts.results(found[0]).find((r) => r.runId === url.searchParams.get("run")) : undefined;
+      const found = project(space, url.searchParams.get("project"));
+      const result = found ? space.results(found[0]).find((r) => r.runId === url.searchParams.get("run")) : undefined;
       if (!result || !existsSync(result.patchPath)) return send(res, 404, { error: "That change is no longer saved." });
       return send(res, 200, { patch: readFileSync(result.patchPath, "utf8").slice(0, 2 * 1024 * 1024) });
     }
     if (route === "GET /api/preview") {
-      const found = project(url.searchParams.get("project"));
+      const found = project(space, url.searchParams.get("project"));
       const runId = url.searchParams.get("run") ?? undefined;
-      if (!found || previewSource(found[0], runId) === undefined) return send(res, 404, { error: "There is nothing to show for that." });
-      return send(res, 200, { path: `/preview/${previewToken(found[0], runId)}/` });
+      if (!found || previewSource(space, found[0], runId) === undefined) return send(res, 404, { error: "There is nothing to show for that." });
+      return send(res, 200, { path: `/preview/${previewToken(who, found[0], runId)}/` });
     }
     if (route === "GET /api/picture") {
-      const found = project(url.searchParams.get("project"));
-      const result = found ? opts.results(found[0]).find((r) => r.runId === url.searchParams.get("run")) : undefined;
+      const found = project(space, url.searchParams.get("project"));
+      const result = found ? space.results(found[0]).find((r) => r.runId === url.searchParams.get("run")) : undefined;
       if (result?.picturePath === undefined || !existsSync(result.picturePath)) return send(res, 404, { error: "There is no picture of that." });
       // A change never changes once made, so its picture is fetched once: it may be on someone's paid-for megabytes.
       res.writeHead(200, { "Content-Type": "image/webp", "Cache-Control": "private, max-age=604800, immutable", "X-Content-Type-Options": "nosniff" });
@@ -328,8 +446,8 @@ export function createLadderServer(opts: ServeOptions): Server {
     }
 
     if (route === "GET /api/option") {
-      const found = project(url.searchParams.get("project"));
-      const option = found && opts.picturesDir !== undefined ? findPicture(opts.picturesDir, found[0], url.searchParams.get("id") ?? "", Number(url.searchParams.get("n"))) : undefined;
+      const found = project(space, url.searchParams.get("project"));
+      const option = found && space.picturesDir !== undefined ? findPicture(space.picturesDir, found[0], url.searchParams.get("id") ?? "", Number(url.searchParams.get("n"))) : undefined;
       if (!option) return send(res, 404, { error: "That picture is no longer saved." });
       // Shown only as a picture, but anyone can open its address, and a drawing is a kind of page: so it may do nothing at all.
       res.writeHead(200, { "Content-Type": PICTURE_TYPES[option.ext], "Cache-Control": "private, max-age=604800, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'" });
@@ -339,15 +457,15 @@ export function createLadderServer(opts: ServeOptions): Server {
 
     if (req.method !== "POST") return send(res, 404, { error: "Not found." });
     const body = await readJson(req);
-    const found = project(body.project);
+    const found = project(space, body.project);
     if (route === "POST /api/stop") {
-      const job = typeof body.project === "string" ? jobs.get(body.project) : undefined;
+      const job = typeof body.project === "string" ? jobs.get(keyOf(body.project)) : undefined;
       if (job?.child) job.child.kill("SIGINT");
       else if (job) {
         // Still in line: nothing was started, so there is nothing to wait for.
         waiting.splice(waiting.indexOf(job), 1);
         advance(job.turn, { type: "result", passed: false, interrupted: true }, new Date());
-        jobs.delete(job.project);
+        jobs.delete(job.key);
         feeds.save(job.project);
         placeInLine();
       }
@@ -356,13 +474,16 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (route === "POST /api/new") {
       const title = typeof body.title === "string" ? body.title.trim() : "";
       if (title.length === 0 || title.length > 80 || title.startsWith("-")) return send(res, 400, { error: "Give the project a name (up to 80 characters)." });
-      const made = await cliJson(["new", "--json", title, ...(body.allowFree === true ? ["--allow-free"] : [])]);
+      if (accounts !== undefined && Object.keys(space.projects()).length >= MAX_PROJECTS_EACH) return send(res, 400, { error: `You can have up to ${MAX_PROJECTS_EACH} projects here.` });
+      const made = await cliJson(space, ["new", "--json", title, ...(body.allowFree === true ? ["--allow-free"] : [])]);
       return send(res, 200, { name: made.name });
     }
     if (!found) return send(res, 404, { error: "No such project." });
 
     if (route === "POST /api/run") {
-      if (jobs.has(found[0])) return send(res, 409, { error: "This project is already being worked on. Wait for it or stop it first." });
+      if (jobs.has(keyOf(found[0]))) return send(res, 409, { error: "This project is already being worked on. Wait for it or stop it first." });
+      // One task each at a time where the machine is shared: fair to the others, and a budget cannot be spent twice at once.
+      if (accounts !== undefined && [...jobs.values()].some((j) => j.who.id === who.id)) return send(res, 409, { error: "You already have a task running in another project. Wait for it or stop it first." });
       const mode = body.mode === "ask" || body.mode === "plan" || body.mode === "picture" ? body.mode : "run";
       const task = typeof body.task === "string" ? body.task.trim() : "";
       if (task.length === 0 || task.length > 20_000) return send(res, 400, { error: "Write what you want done (up to 20,000 characters)." });
@@ -372,8 +493,8 @@ export function createLadderServer(opts: ServeOptions): Server {
       // Arguments are passed as a list, never through a shell, and options sit where the task text cannot be mistaken for one.
       const args = [mode, "--json", ...(mode !== "picture" ? ["--thread", thread] : []), ...(mode === "run" && startTier !== undefined ? ["--start", startTier] : []), found[0], task, ...(mode === "run" && body.failingOk === true ? ["--failing-ok"] : []), ...(mode === "picture" && body.photo === true ? ["--photo"] : [])];
       const turn = newTurn(randomBytes(8).toString("hex"), mode, mode === "picture" && body.photo === true, task, new Date());
-      const job: Job = { project: found[0], args, turn };
-      jobs.set(found[0], job);
+      const job: Job = { who, key: keyOf(found[0]), project: found[0], args, turn };
+      jobs.set(job.key, job);
       feeds.add(found[0], turn);
       if (running() < limit) begin(job);
       else { waiting.push(job); placeInLine(); }
@@ -383,7 +504,7 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (route === "POST /api/use-picture") {
       const id = typeof body.id === "string" && NAME.test(body.id) ? body.id : undefined;
       if (id === undefined || typeof body.n !== "number" || !Number.isInteger(body.n) || body.n < 1) return send(res, 400, { error: "Which picture?" });
-      const used = await cliJson(["use-picture", "--json", found[0], "--id", id, "--pick", String(body.n)]);
+      const used = await cliJson(space, ["use-picture", "--json", found[0], "--id", id, "--pick", String(body.n)]);
       const turn = feeds.turns(found[0]).find((t) => t.pictures?.id === id);
       if (turn?.pictures && typeof used.path === "string") { turn.pictures.used[String(body.n)] = used.path; feeds.save(found[0]); }
       return send(res, 200, { path: used.path });
@@ -392,15 +513,15 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (route === "POST /api/back") {
       const version = typeof body.version === "string" && /^[0-9a-f]{7,40}$/.test(body.version) ? body.version : undefined;
       if (version === undefined || found[1].managed !== true) return send(res, 400, { error: "Which version?" });
-      if (jobs.has(found[0])) return send(res, 409, { error: "Wait for the current task to finish first." });
-      return send(res, 200, await cliJson(["back", "--json", found[0], "--to", version]));
+      if (jobs.has(keyOf(found[0]))) return send(res, 409, { error: "Wait for the current task to finish first." });
+      return send(res, 200, await cliJson(space, ["back", "--json", found[0], "--to", version]));
     }
 
     const runId = typeof body.run === "string" && NAME.test(body.run) ? body.run : undefined;
     if (runId === undefined) return send(res, 400, { error: "Which change?" });
     const action = { "POST /api/apply": "apply", "POST /api/discard": "discard", "POST /api/undo": "undo" }[route];
     if (action === undefined) return send(res, 404, { error: "Not found." });
-    return send(res, 200, await cliJson([action, "--json", found[0], "--run", runId]));
+    return send(res, 200, await cliJson(space, [action, "--json", found[0], "--run", runId]));
   }
 
   const server = createServer((req, res) => {
@@ -408,7 +529,7 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (!URL.canParse(req.url ?? "/", "http://localhost")) { send(res, 400, { error: "Bad request." }); return; }
     const url = new URL(req.url ?? "/", "http://localhost");
     // A request naming a host this server does not answer to comes from a hostile page (DNS rebinding).
-    if (!hosts().has(hostName(req.headers.host))) { send(res, 403, { error: "Unknown host." }); return; }
+    if (!hosts().has(hostName(req.headers.host)) && hostName(req.headers.host) !== publicUrl?.hostname.toLowerCase()) { send(res, 403, { error: "Unknown host." }); return; }
     // Changes must come from the app's own pages, as JSON: a form on another site can send neither.
     if (req.method === "POST") {
       const origin = req.headers.origin;
@@ -427,11 +548,12 @@ export function createLadderServer(opts: ServeOptions): Server {
     const asked = /^\/preview\/([0-9a-f]{48})\/(.*)$/.exec(url.pathname);
     if (asked) {
       const shown = previews.get(asked[1] ?? "");
-      const source = shown ? previewSource(shown.project, shown.run) : undefined;
+      const source = shown ? previewSource(spaceOf(shown.owner), shown.project, shown.run) : undefined;
       const here = req.headers.host ?? "";
       // The host name has been checked above; this makes sure nothing but a name and a port goes into the page's policy.
       if (!source || !/^[\w.[\]:-]+$/.test(here)) { send(res, 404, { error: "That preview is no longer available. Open it again." }); return; }
-      sendPreview(req, res, source, asked[2] ?? "", `http://${here}/preview/${asked[1] ?? ""}/`, `http://${here}`);
+      const scheme = publicUrl?.protocol ?? "http:";
+      sendPreview(req, res, source, asked[2] ?? "", `${scheme}//${here}/preview/${asked[1] ?? ""}/`, `${scheme}//${here}`);
       return;
     }
     const file = STATIC[url.pathname];

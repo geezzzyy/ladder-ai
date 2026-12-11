@@ -17,7 +17,9 @@
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
-  const usd = (v) => (v === 0 ? "free" : "$" + v.toFixed(v < 0.1 ? 3 : 2));
+  const naira = (kobo) => "₦" + (Math.ceil(kobo) / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 });
+  /** What something cost. Where people have accounts they are charged in naira, so that is what they are shown. */
+  const usd = (v) => (v === 0 ? "free" : s.me ? naira(v * s.me.koboPerUsd) : "$" + v.toFixed(v < 0.1 ? 3 : 2));
   const duration = (sec) => (sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`);
   const md = (text) => window.ladderMarkdown(text);
   /** Only a convenience, and browsers may refuse it (private windows, strict settings): never relied on. */
@@ -32,14 +34,14 @@
     return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
   }
 
-  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "" };
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", hosted: false, me: null, codeFor: "" };
   const proj = () => s.projects.find((p) => p.name === s.project) || {};
   const canPicture = () => !!(proj().preview && proj().managed);
 
   async function call(method, path, body) {
     const res = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && path !== "/api/pair") { s.paired = false; render(); }
+    if (res.status === 401 && path !== "/api/pair" && path !== "/api/signin/finish") { s.paired = false; render(); }
     if (!res.ok) throw new Error(data.error || `The server answered ${res.status}.`);
     return data;
   }
@@ -75,6 +77,7 @@
     s.told = "";
     if (s.tab === "versions") loadVersions();
     call("GET", `/api/status?${q()}`).then((st) => { s.status = st; render(); }).catch(() => undefined);
+    if (s.hosted) whoAmI().then(render).catch(() => undefined);
   }
 
   async function loadVersions() {
@@ -95,9 +98,15 @@
     if (feed) feed.scrollTop = feed.scrollHeight;
   }
 
+  /** Whether this device is signed in and, where people have accounts, what they have left to spend. */
+  async function whoAmI() {
+    const me = await call("GET", "/api/me");
+    Object.assign(s, { paired: me.paired, hosted: !!me.accounts, me: me.accounts && me.paired ? me : null });
+  }
+
   async function start() {
     try {
-      s.paired = (await call("GET", "/api/me")).paired;
+      await whoAmI();
       if (s.paired) {
         s.projects = (await call("GET", "/api/projects")).projects;
         const kept = store.get("ladder:project");
@@ -120,8 +129,8 @@
       ${s.projects.length ? "<h2>Projects</h2>" : ""}
       ${s.projects.map((p) => `<button class="row" data-act="open" data-p="${esc(p.name)}" aria-current="${p.name === s.project}"><span>${esc(p.name)}</span></button>`).join("")}
       <div class="foot">
-        <button class="row" data-act="models"><span>Models and spending<small>${l ? `${l.ready} of ${l.total} models ready` : "Checking…"}</small></span></button>
-        <button class="row" data-act="signout"><span>Sign out of this device</span></button>
+        <button class="row" data-act="models"><span>Models and spending<small>${s.me ? `${naira(s.me.freeKobo + s.me.balanceKobo)} left to use` : l ? `${l.ready} of ${l.total} models ready` : "Checking…"}</small></span></button>
+        <button class="row" data-act="signout"><span>${s.me ? `Sign out<small>${esc(s.me.email)}</small>` : "Sign out of this device"}</span></button>
       </div></div>`;
   }
 
@@ -229,6 +238,22 @@
       shell = false;
       drawn.clear();
       if (dlg.open) dlg.close();
+      if (s.hosted) {
+        app.innerHTML = s.codeFor
+          ? `<div class="pair"><form id="signin-code"><span class="mark">${icon("ladder")}</span><h1>Check your email</h1>
+            <p class="soft">We sent a 6-digit code to ${esc(s.codeFor)}. It works for 10 minutes.</p>
+            <label class="sr" for="code">Code</label><input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+            ${s.pairError ? `<p class="error" role="alert">${esc(s.pairError)}</p>` : ""}
+            <button class="btn main" type="submit">Sign in</button><button class="btn" type="button" data-act="other-email">Use a different address</button></form></div>`
+          : `<div class="pair"><form id="signin"><span class="mark">${icon("ladder")}</span><h1>Sign in to Ladder AI</h1>
+            <p class="soft">Enter your email address and we will send you a code. There is no password to remember.</p>
+            <label class="sr" for="email">Email address</label><input type="email" id="email" autocomplete="email" placeholder="you@example.com" maxlength="254" required>
+            ${s.pairError ? `<p class="error" role="alert">${esc(s.pairError)}</p>` : ""}
+            <button class="btn main" type="submit">Send code</button></form></div>`;
+        const first = $("code") || $("email");
+        if (first) first.focus();
+        return;
+      }
       app.innerHTML = `<div class="pair"><form id="pair"><span class="mark">${icon("ladder")}</span><h1>Connect this device</h1>
         <p class="soft">On the computer running Ladder AI, the terminal shows an 8-character code. Type it here.</p>
         <label class="sr" for="code">Code</label><input type="text" id="code" autocomplete="one-time-code" autocapitalize="characters" maxlength="8" required>
@@ -304,10 +329,13 @@
     const st = s.status;
     if (!st) return '<p class="soft">Loading…</p>';
     const rows = [];
-    if (st.freeQuota) rows.push(["Free requests left today", `${Math.max(0, st.freeQuota.limit - st.freeQuota.used)} of ${st.freeQuota.limit}`, "Resets at midnight UTC."]);
-    if (!st.keySet) rows.push(["OpenRouter", "Not connected", "Only models that need no account can run. To connect, run “ladder login” on the computer running Ladder AI."]);
+    if (s.me) {
+      rows.push(["Free today", naira(s.me.freeKobo), "Renews every day. When it runs out, only the models that cost nothing are used."]);
+      rows.push(["Paid for", naira(s.me.balanceKobo), "Used after today's free allowance. It does not run out with time."]);
+    } else if (st.freeQuota) rows.push(["Free requests left today", `${Math.max(0, st.freeQuota.limit - st.freeQuota.used)} of ${st.freeQuota.limit}`, "Resets at midnight UTC."]);
+    if (s.me) { /* The service's own account is not this person's business. */ } else if (!st.keySet) rows.push(["OpenRouter", "Not connected", "Only models that need no account can run. To connect, run “ladder login” on the computer running Ladder AI."]);
     else if (typeof st.creditUsd === "number") rows.push(["OpenRouter credit", st.creditUsd > 0 ? `$${st.creditUsd.toFixed(2)}` : "None", st.creditUsd > 0 ? "Paid models draw on this." : "Paid models cannot run until credit is added at openrouter.ai/credits."]);
-    rows.push(["Budget left today", `$${Math.max(0, st.dayBudgetUsd - st.spentTodayUsd).toFixed(2)} of $${st.dayBudgetUsd.toFixed(2)}`, "Your own safety limit."]);
+    if (!s.me) rows.push(["Budget left today", `$${Math.max(0, st.dayBudgetUsd - st.spentTodayUsd).toFixed(2)} of $${st.dayBudgetUsd.toFixed(2)}`, "Your own safety limit."]);
     const WHY = { needs_key: "needs an OpenRouter account", needs_credit: "needs OpenRouter credit", not_allowed: "free models are off for this project", quota: "free allowance used up today", budget: "over today's budget", gone: "no longer offered" };
     const row = (m) => `<li data-k="${m.ready ? "ready" : "blocked"}"><span>${esc(label(m.id))}</span><span>${m.free ? "Free" : m.inputUsdPerM === null ? "" : `about ${usd(m.typicalTaskUsd)} a task`}</span><small>${m.ready ? (m.standby ? "Standing by" : "Ready") : esc(WHY[m.blocker] || "not available")}${m.attempts ? ` · worked ${m.passes} of ${m.attempts} times here` : ""}</small></li>`;
     return `<dl class="today">${rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd><small>${esc(r[2])}</small>`).join("")}</dl>
@@ -359,6 +387,14 @@
     if (e.target.id === "pair") {
       try { await call("POST", "/api/pair", { code: $("code").value }); s.pairError = ""; await start(); }
       catch (err) { s.pairError = err.message; render(); }
+    } else if (e.target.id === "signin") {
+      const email = $("email").value.trim();
+      try { await call("POST", "/api/signin/start", { email }); Object.assign(s, { pairError: "", codeFor: email }); }
+      catch (err) { s.pairError = err.message; }
+      render();
+    } else if (e.target.id === "signin-code") {
+      try { await call("POST", "/api/signin/finish", { email: s.codeFor, code: $("code").value }); Object.assign(s, { pairError: "", codeFor: "" }); await start(); }
+      catch (err) { s.pairError = err.message; render(); }
     } else if (e.target.id === "new-project") create();
     else if (e.target.id === "blanks") {
       const given = [...e.target.querySelectorAll("input")].filter((i) => i.value.trim()).map((i) => `${i.dataset.name}: ${i.value.trim()}`);
@@ -390,6 +426,7 @@
       case "open": if (dlg.open) dlg.close(); return openProject(d.p);
       case "new": s.newError = ""; show("New project", startForm()); $("np-title").focus(); return;
       case "models": show("Models and spending", modelsHtml()); return;
+      case "other-email": Object.assign(s, { codeFor: "", pairError: "" }); render(); return;
       case "signout": try { await call("POST", "/api/unpair", {}); } catch (err) { /* Signed out here either way. */ } s.paired = false; render(); return;
       case "idea": return say(b.textContent);
       case "fix": return say(`The page shows this error: ${s.told}\nPlease fix it.`);

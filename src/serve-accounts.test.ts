@@ -1,0 +1,254 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { request, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Accounts } from "./accounts.js";
+import { loadProjects } from "./config.js";
+import { readLedger } from "./ledger.js";
+import { createLadderServer, type Space } from "./serve.js";
+
+/**
+ * Stands in for the ladder command line. Like the real one it works in whichever folder LADDER_HOME names,
+ * which is the whole of how one person's work is kept from another's.
+ */
+const FAKE_CLI = `
+const fs = require("fs"), path = require("path");
+const [cmd, ...rest] = process.argv.slice(2);
+const home = process.env.LADDER_HOME, file = path.join(home, "projects.json");
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const projects = () => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return {}; } };
+if (cmd === "new") {
+  const title = rest.filter((a) => !a.startsWith("--")).join(" "), name = title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const dir = path.join(process.env.LADDER_PROJECTS_DIR, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "index.html"), "<!doctype html><title>t</title><p>made in " + path.basename(home) + "</p>");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ...projects(), [name]: { path: dir, verify: ["ladder:opens"], allowFree: true, managed: true } }));
+  say({ type: "created", name });
+} else if (cmd === "status") say({ type: "status", pending: [], keySet: true });
+else if (cmd === "ask") {
+  const task = rest[rest.length - 1], cost = Number((/cost ([0-9.]+)/.exec(task) || [0, 0])[1]);
+  const done = () => {
+    fs.appendFileSync(path.join(home, "ledger.jsonl"), JSON.stringify({ ts: new Date().toISOString(), project: "p", costUsd: cost }) + "\\n");
+    say({ type: "answer", text: "home=" + path.basename(home) + " cap=" + process.env.LADDER_TASK_CAP_USD, answered: true, spentUsd: cost });
+  };
+  if (task.includes("slow")) setTimeout(done, 700); else done();
+} else if (cmd === "versions") say({ type: "versions", versions: [] });
+else say({ type: "error", message: "unknown" });
+`;
+
+const KOBO_PER_USD = 200_000; // ₦1,600 to the dollar, plus a quarter.
+let dir: string;
+let server: Server;
+let base: string;
+let store: Accounts;
+let sent: { email: string; code: string }[];
+let publicUrl: string | undefined;
+
+function start(): Promise<void> {
+  store = new Accounts(":memory:", { freeDailyKobo: 10_000, freeDailyTotalKobo: 1_000_000 });
+  const space = (id: string): Space => {
+    const home = join(dir, "people", id);
+    return { projects: () => loadProjects(join(home, "projects.json")), results: () => [], feedsDir: join(home, "feeds"), spending: () => readLedger(join(home, "ledger.jsonl")), env: { LADDER_HOME: home, LADDER_PROJECTS_DIR: join(home, "projects") } };
+  };
+  server = createLadderServer({
+    host: "127.0.0.1", cli: { cmd: process.execPath, pre: [join(dir, "cli.cjs")] }, webRoot: dir, jobs: 3,
+    projects: () => ({ mine: { path: dir, verify: ["npm test"], allowFree: false } }), results: () => [],
+    onCode: () => { throw new Error("no pairing code is made where people have accounts"); },
+    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, koboPerUsd: KOBO_PER_USD, ...(publicUrl !== undefined ? { publicUrl } : {}) },
+  });
+  return new Promise<void>((done) => server.listen(0, "127.0.0.1", () => { base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; done(); }));
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "ladder-people-"));
+  writeFileSync(join(dir, "cli.cjs"), FAKE_CLI);
+  writeFileSync(join(dir, "index.html"), "<!doctype html><title>app</title>");
+  sent = [];
+  publicUrl = undefined;
+  await start();
+});
+afterEach(async () => {
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const post = (path: string, body: object, cookie = ""): Promise<Response> =>
+  fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body) });
+const get = (path: string, cookie = ""): Promise<Response> => fetch(base + path, { headers: cookie ? { Cookie: cookie } : {} });
+
+async function signIn(email: string): Promise<string> {
+  expect((await post("/api/signin/start", { email })).status).toBe(200);
+  const code = sent.filter((m) => m.email === email.toLowerCase()).pop()?.code ?? "";
+  const res = await post("/api/signin/finish", { email, code });
+  expect(res.status).toBe(200);
+  return (res.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+}
+async function make(cookie: string, title: string): Promise<string> {
+  const res = await post("/api/new", { title, allowFree: true }, cookie);
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { name: string }).name;
+}
+interface Turn { status: string; text: string; task: string }
+async function answer(cookie: string, project: string): Promise<Turn> {
+  for (let i = 0; i < 100; i++) {
+    const feed = (await (await get(`/api/feed?project=${project}`, cookie)).json()) as { turns: Turn[]; working: boolean };
+    const last = feed.turns[feed.turns.length - 1];
+    if (last && last.status !== "working" && !feed.working) return last;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("the task never finished");
+}
+const me = async (cookie: string): Promise<{ paired: boolean; email?: string; freeKobo?: number; balanceKobo?: number }> => (await (await get("/api/me", cookie)).json()) as { paired: boolean; email?: string; freeKobo?: number; balanceKobo?: number };
+
+describe("signing in to a ladder run for other people", () => {
+  it("gives nothing to someone who has not signed in, and has no pairing code to guess", async () => {
+    expect(await me("")).toEqual({ paired: false, accounts: true });
+    expect((await get("/api/projects")).status).toBe(401);
+    expect((await post("/api/run", { project: "mine", task: "x" })).status).toBe(401);
+    expect((await post("/api/pair", { code: "ABCDEFGH" })).status).toBe(404);
+  });
+
+  it("signs a person in with the code sent to their address", async () => {
+    const ada = await signIn("Ada@Example.com");
+    expect(sent).toEqual([{ email: "ada@example.com", code: expect.stringMatching(/^\d{6}$/) as string }]);
+    expect(await me(ada)).toEqual({ paired: true, accounts: true, email: "ada@example.com", freeKobo: 10_000, balanceKobo: 0, koboPerUsd: KOBO_PER_USD });
+    // The server's own projects are not theirs.
+    expect(await (await get("/api/projects", ada)).json()).toEqual({ projects: [] });
+  });
+
+  it("turns away a wrong code, a made-up address and a second request straight after the first", async () => {
+    expect((await post("/api/signin/start", { email: "not an address" })).status).toBe(400);
+    expect((await post("/api/signin/start", { email: "ada@example.com" })).status).toBe(200);
+    expect((await post("/api/signin/start", { email: "ada@example.com" })).status).toBe(429);
+    const right = sent[0]?.code ?? "";
+    expect((await post("/api/signin/finish", { email: "ada@example.com", code: right === "111111" ? "222222" : "111111" })).status).toBe(401);
+    expect((await post("/api/signin/finish", { email: "eve@example.com", code: right })).status).toBe(401);
+    expect((await post("/api/signin/finish", { email: "ada@example.com", code: right })).status).toBe(200);
+  });
+
+  it("will not send codes without end for one computer", async () => {
+    for (let i = 0; i < 12; i++) expect((await post("/api/signin/start", { email: `p${i}@example.com` })).status).toBe(200);
+    expect((await post("/api/signin/start", { email: "p99@example.com" })).status).toBe(429);
+    expect(sent).toHaveLength(12);
+  });
+
+  it("ends the session on signing out", async () => {
+    const ada = await signIn("ada@example.com");
+    expect((await post("/api/unpair", {}, ada)).status).toBe(200);
+    expect((await get("/api/projects", ada)).status).toBe(401);
+  });
+
+  it("marks its cookie for encrypted connections only, and answers to its public name, behind a proxy", async () => {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+    store.close();
+    publicUrl = "https://app.example.com";
+    await start();
+    const status = await new Promise<number>((done, fail) => { request(base + "/api/me", { headers: { Host: "app.example.com" } }, (res) => { res.resume(); done(res.statusCode ?? 0); }).on("error", fail).end(); });
+    expect(status).toBe(200);
+    await post("/api/signin/start", { email: "ada@example.com" });
+    const res = await post("/api/signin/finish", { email: "ada@example.com", code: sent[0]?.code ?? "" });
+    expect(res.headers.get("set-cookie")).toMatch(/; Secure$/);
+  });
+});
+
+describe("one person's work and another's", () => {
+  it("are kept apart: the same project name is two projects, and neither can reach the other's", async () => {
+    const ada = await signIn("ada@example.com");
+    const eve = await signIn("eve@example.com");
+    expect(await make(ada, "Shop")).toBe("shop");
+    expect(await (await get("/api/projects", eve)).json()).toEqual({ projects: [] });
+
+    // Everything that takes a project, asked for by the wrong person.
+    for (const path of ["/api/feed?project=shop", "/api/status?project=shop", "/api/preview?project=shop", "/api/versions?project=shop", "/api/diff?project=shop&run=r1", "/api/picture?project=shop&run=r1", "/api/option?project=shop&id=a&n=1"]) expect([path, (await get(path, eve)).status]).toEqual([path, 404]);
+    for (const [path, body] of [["/api/run", { project: "shop", task: "x", mode: "ask" }], ["/api/apply", { project: "shop", run: "r1" }], ["/api/discard", { project: "shop", run: "r1" }], ["/api/undo", { project: "shop", run: "r1" }], ["/api/back", { project: "shop", version: "abcdef1" }], ["/api/use-picture", { project: "shop", id: "a", n: 1 }]] as const) expect([path, (await post(path, body, eve)).status]).toEqual([path, 404]);
+
+    expect(await make(eve, "Shop")).toBe("shop");
+    await post("/api/run", { project: "shop", task: "ada asks", mode: "ask" }, ada);
+    await post("/api/run", { project: "shop", task: "eve asks", mode: "ask" }, eve);
+    const [a, e] = [await answer(ada, "shop"), await answer(eve, "shop")];
+    expect([a.task, e.task]).toEqual(["ada asks", "eve asks"]);
+    // Each ran in its own folder.
+    expect(a.text.split(" ")[0]).not.toBe(e.text.split(" ")[0]);
+    const feed = (await (await get("/api/feed?project=shop", ada)).json()) as { turns: Turn[] };
+    expect(feed.turns.map((t) => t.task)).toEqual(["ada asks"]);
+  });
+
+  it("shows each their own page in the preview, and a stopped task is only their own", async () => {
+    const ada = await signIn("ada@example.com");
+    const eve = await signIn("eve@example.com");
+    await make(ada, "Shop");
+    await make(eve, "Shop");
+    const shown = async (cookie: string): Promise<string> => {
+      const { path } = (await (await get("/api/preview?project=shop", cookie)).json()) as { path: string };
+      return (await get(path)).text();
+    };
+    const [a, e] = [await shown(ada), await shown(eve)];
+    expect(a).toContain("made in ");
+    expect(a).not.toBe(e);
+
+    await post("/api/run", { project: "shop", task: "slow", mode: "ask" }, ada);
+    // Eve stopping "shop" stops nothing of Ada's.
+    await post("/api/stop", { project: "shop" }, eve);
+    expect((await answer(ada, "shop")).status).toBe("done");
+  });
+
+  it("lets a person run one task at a time, without holding up anyone else", async () => {
+    const ada = await signIn("ada@example.com");
+    const eve = await signIn("eve@example.com");
+    await make(ada, "One");
+    await make(ada, "Two");
+    await make(eve, "One");
+    expect((await post("/api/run", { project: "one", task: "slow", mode: "ask" }, ada)).status).toBe(200);
+    expect((await post("/api/run", { project: "two", task: "x", mode: "ask" }, ada)).status).toBe(409);
+    expect((await post("/api/run", { project: "one", task: "x", mode: "ask" }, eve)).status).toBe(200);
+    await answer(ada, "one");
+    expect((await post("/api/run", { project: "two", task: "x", mode: "ask" }, ada)).status).toBe(200);
+    await answer(ada, "two");
+  });
+
+  it("stops a person at a dozen projects", async () => {
+    const ada = await signIn("ada@example.com");
+    for (let i = 0; i < 12; i++) await make(ada, `Site ${i}`);
+    const res = await post("/api/new", { title: "One more" }, ada);
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, "You can have up to 12 projects here."]);
+  }, 30_000);
+});
+
+describe("what a task costs", () => {
+  it("is taken from the person who ran it, and their next task has that much less to spend", async () => {
+    const ada = await signIn("ada@example.com");
+    const eve = await signIn("eve@example.com");
+    await make(ada, "Shop");
+    await post("/api/run", { project: "shop", task: "cost 0.02", mode: "ask" }, ada);
+    // The whole of today's free allowance, as dollars of model use.
+    expect((await answer(ada, "shop")).text).toContain("cap=0.050000");
+    expect(await me(ada)).toMatchObject({ freeKobo: 10_000 - 4000, balanceKobo: 0 });
+    expect(await me(eve)).toMatchObject({ freeKobo: 10_000 });
+
+    await post("/api/run", { project: "shop", task: "cost 0.04", mode: "ask" }, ada);
+    expect((await answer(ada, "shop")).text).toContain("cap=0.030000");
+    // Over what was left: the free allowance is used up, and nothing is owed.
+    expect(await me(ada)).toMatchObject({ freeKobo: 0, balanceKobo: 0 });
+
+    // With nothing left the task still starts, with nothing to spend: only models that cost nothing are tried.
+    await post("/api/run", { project: "shop", task: "free one", mode: "ask" }, ada);
+    expect((await answer(ada, "shop")).text).toContain("cap=0.000000");
+  });
+
+  it("comes out of what was paid for once the free allowance is gone", async () => {
+    const ada = await signIn("ada@example.com");
+    const id = store.bySession(ada.slice("ladder_session=".length))?.id ?? "";
+    store.topUp(id, 150_000, "pay-1", "Top-up");
+    await make(ada, "Shop");
+    await post("/api/run", { project: "shop", task: "cost 0.10", mode: "ask" }, ada);
+    await answer(ada, "shop");
+    expect(await me(ada)).toMatchObject({ freeKobo: 0, balanceKobo: 150_000 - 10_000 });
+    expect(store.entries(id).map((e) => [e.kind, e.kobo])).toEqual([["job", -10_000], ["topup", 150_000]]);
+  });
+});
