@@ -54,6 +54,28 @@ You may not use the service to:
 We may remove content that breaks these rules, and suspend or close the
 account behind it. Where we can, we will tell you why.
 
+### Publishing
+
+You can publish a project, which puts it on the internet at an address under
+[SITES DOMAIN] where anyone can see it. When you do:
+
+- the rules above apply to everything on the site, and you are responsible
+  for it, including for having the right to use every name, text and picture
+  on it;
+- every page carries a small line saying it was made with Ladder AI, with a
+  link for visitors to report it. You may not hide or remove that line;
+- a published page cannot send what visitors type into a form to you or to
+  anyone. Do not try to get round this to collect people's details;
+- we read reports, and may take a site down without notice if we believe it
+  breaks these rules or the law. You will see the reason in the app. While a
+  site of yours is taken down you cannot publish. If you think we were
+  wrong, write to us at the address below and we will look again;
+- you can publish up to three sites, and can unpublish any of them at any
+  time. A site's address is not yours to keep: if you unpublish it, delete
+  its project or delete your account, someone else may take the name;
+- published sites are for trying your work out and showing it to people. We
+  do not promise that a site will always be reachable.
+
 ## 5. What you make is yours
 
 You own your projects: the text and pictures you give, and what Ladder AI
@@ -118,7 +140,8 @@ you the amount before you confirm.
 
 We back up the service every night, but backups are for recovering from our
 own faults, not a promise that nothing can be lost. Keep your own copy of
-anything that matters to you.
+anything that matters to you: "Download as a zip file", under "This project",
+gives you every file of a project.
 
 ## 10. Changes and closing
 

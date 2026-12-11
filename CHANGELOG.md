@@ -37,6 +37,8 @@ Towards running it for other people (early; Linux only):
 - People with accounts can add money through Paystack (`"payments": "paystack"`; off by default). A balance grows only when Paystack confirms to the server that the full amount was paid.
 - People with accounts can delete them, and everything they made, from the app.
 - `deploy/setup.sh` sets up a fresh Debian 12 server to run ladder for other people: an unprivileged user, the service, https, a firewall and nightly backups.
+- Publishing (`"sitesDomain"` in `hosted`; off by default): people with accounts can put a project on the internet at a name of their own under a second domain. What is public is a copy of one saved version. Published pages can load from and send to themselves only, carry a "Report this page" line, and are hidden from search engines unless `"sitesIndexed"` is set. `ladder reports`, `ladder sites` and `ladder takedown` are the operator's side of it.
+- "Download as a zip file", under "This project" in the web app: every file of the project's current version.
 - Projects show the name you gave them ("Mama's Kitchen", not `mama-s-kitchen`), and can be renamed (`ladder rename`, or "This project" in the web app) and deleted (`ladder remove --delete-files`). Ladder deletes only projects it created itself; a folder you added is let go of and left untouched.
 
 Fixed:

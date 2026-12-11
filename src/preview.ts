@@ -31,6 +31,14 @@ const TYPES: Record<string, string> = {
   mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", mp4: "video/mp4", webm: "video/webm", pdf: "application/pdf", wasm: "application/wasm",
 };
 
+/** Whether a file at this path inside a project is one a visitor's browser may be given. */
+export function servable(rel: string): boolean {
+  const parts = rel.split("/");
+  // Hidden files cover .env, .git and .., all at once.
+  if (parts.some((p) => p.length === 0 || p.startsWith(".") || p === "node_modules") || isSecretFile(rel)) return false;
+  return TYPES[extname(rel).slice(1).toLowerCase()] !== undefined;
+}
+
 /** The real file inside `base`, or undefined if it is missing or a link leads out of `base`. */
 function within(base: string, rel: string): string | undefined {
   try {
@@ -140,11 +148,17 @@ export function sendPreview(req: IncomingMessage, res: ServerResponse, source: P
   };
   if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405, headers); res.end(); return; }
   const file = resolvePreview(source, urlPath);
-  if (file === undefined || !existsSync(file)) { missing(); return; }
+  if (file === undefined) { missing(); return; }
+  sendFile(req, res, file, headers, withShim, missing);
+}
+
+/** Sends one file found by resolvePreview. A page is passed through `page` first; anything else goes out as it is. */
+export function sendFile(req: IncomingMessage, res: ServerResponse, file: string, headers: Record<string, string>, page: (html: string) => string, missing: () => void): void {
+  if (!existsSync(file)) { missing(); return; }
   const type = TYPES[extname(file).slice(1).toLowerCase()] ?? "application/octet-stream";
   if (type.startsWith("text/html")) {
     res.writeHead(200, { ...headers, "Content-Type": type });
-    res.end(req.method === "HEAD" ? "" : withShim(readFileSync(file, "utf8")));
+    res.end(req.method === "HEAD" ? "" : page(readFileSync(file, "utf8")));
     return;
   }
   let fd: number;

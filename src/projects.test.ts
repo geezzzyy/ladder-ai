@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { forgetProject, listResults, pathsUnder, type SavedResult } from "./engine.js";
+import { loadConfig } from "./config.js";
+import { Sites } from "./sites.js";
 
 /**
  * Renaming and removing projects, through the real command line: removing is
@@ -116,4 +118,50 @@ it("forgetting a project that left nothing behind is not an error", () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "ladder-projects-")));
   expect(() => forgetProject(pathsUnder(join(root, "nothing-here")), "shop")).not.toThrow();
   rmSync(root, { recursive: true, force: true });
+});
+
+describe("the operator's commands for published sites", () => {
+  it("list sites and reports, take a site down with a reason, and put it back", async () => {
+    const name = ladder("new", "--json", "Mama Put").name as string;
+    const sites = new Sites(join(home, "people.db"), join(home, "sites"));
+    try {
+      await sites.publish("0123456789abcdef01234567", name, "mama-put", registered()[name]?.path ?? "");
+      sites.report("mama-put", "/", "scam", "Sells things that never arrive\u001b[31m");
+      expect(ladder("sites", "--json")).toMatchObject({ type: "sites", sites: [{ name: "mama-put", owner: "(account deleted)" }] });
+      expect(ladder("reports", "--json")).toMatchObject({ type: "reports", reports: [{ site: "mama-put", reason: "scam", open: true }] });
+      // Read by a person, a visitor's words cannot colour or move the terminal.
+      expect(execFileSync(process.execPath, [join(HERE, "dist", "cli.js"), "reports"], { env: { ...process.env, LADDER_HOME: home }, encoding: "utf8" })).not.toContain("\u001b");
+      expect(ladder("takedown", "--json", "mama-put")).toMatchObject({ type: "error" });
+      expect(ladder("takedown", "--json", "no-such", "why")).toMatchObject({ type: "error" });
+      expect(ladder("takedown", "--json", "mama-put", "It is a scam.")).toEqual({ type: "taken_down", site: "mama-put" });
+      expect(sites.byName("mama-put")?.takenDown).toBe("It is a scam.");
+      expect(ladder("reports", "--json")).toEqual({ type: "reports", reports: [] });
+      expect(ladder("takedown", "--json", "mama-put", "--undo")).toEqual({ type: "put_back", site: "mama-put" });
+      expect(sites.byName("mama-put")?.takenDown).toBeUndefined();
+      sites.report("mama-put", "/", "other", "");
+      expect(ladder("reports", "--json", "--dismiss", "mama-put")).toEqual({ type: "dismissed", site: "mama-put", reports: 1 });
+    } finally {
+      sites.close();
+    }
+  });
+
+  it("say so plainly where nothing was ever published", () => {
+    expect(ladder("sites", "--json")).toMatchObject({ type: "error", message: expect.stringContaining("nothing has been published") as string });
+  });
+});
+
+describe("the domain published sites live under", () => {
+  const hosted = (extra: object): (() => unknown) => () => {
+    mkdirSync(root, { recursive: true });
+    const base = JSON.parse(readFileSync(join(HERE, "ladder.config.json"), "utf8")) as Record<string, unknown>;
+    writeFileSync(join(root, "c.json"), JSON.stringify({ ...base, hosted: { nairaPerUsd: 1600, freeDailyNaira: 80, freeDailyTotalNaira: 2400, publicUrl: "https://app.example.com", ...extra } }));
+    return loadConfig(join(root, "c.json")).hosted;
+  };
+
+  it("must be a domain, and not the app's own address or any part of it", () => {
+    expect(hosted({ sitesDomain: "example-sites.com", reportsTo: "me@example.com" })()).toMatchObject({ sitesDomain: "example-sites.com", reportsTo: "me@example.com" });
+    for (const bad of ["app.example.com", "example.com", "sites.app.example.com", "https://x.com", "Example-Sites.com", "localhost", "a..b", "x.com/y"]) expect(hosted({ sitesDomain: bad }), bad).toThrow(/sitesDomain/);
+    expect(hosted({ sitesIndexed: "yes" })).toThrow(/sitesIndexed/);
+    expect(hosted({ reportsTo: "not an address" })).toThrow(/reportsTo/);
+  });
 });

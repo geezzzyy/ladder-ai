@@ -8,7 +8,8 @@ import { fetchAccount, loadCatalog, type Account } from "./catalog.js";
 import { jobLimits, loadConfig, loadProjects, saveProjects } from "./config.js";
 import { Accounts } from "./accounts.js";
 import { cpuLimited, limitsUnavailable } from "./limits.js";
-import { resendSender } from "./mail.js";
+import { resendMail, resendSender } from "./mail.js";
+import { REPORT_REASONS, Sites } from "./sites.js";
 import { paystack } from "./paystack.js";
 import { inside } from "./seal.js";
 import { detectChecks } from "./detect.js";
@@ -77,6 +78,13 @@ const HELP = `ladder — try coding tasks on the cheapest model first; move up o
   ladder serve [--port <n>] [--host <address>] [--jobs <n>]
                                                    open the web app, for a phone or any browser (default: this computer only)
   ladder clean                                     delete leftover working copies
+
+Where ladder is run for other people and they can publish:
+  ladder sites                                     every published site and whose it is
+  ladder reports [--all]                           what visitors have reported; --all includes those dealt with
+  ladder reports --dismiss <site>                  mark a site's reports as dealt with, leaving it up
+  ladder takedown <site> "<why>"                   take a site off the internet; its owner is shown why
+  ladder takedown <site> --undo                    put it back
 
 <project> is a registered name, or "." when you are inside a registered project.
 Options, placed straight after the command: --json (machine-readable output), --config <file>,\n--thread <id> (continue a conversation: run and ask remember earlier messages and build on earlier results).\nAlso: --help, --version`;
@@ -768,6 +776,10 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
   if (hosted.payments === "paystack" && (payKey === undefined || !payKey.startsWith("sk_"))) throw new Error(`taking payments needs your Paystack secret key: put PAYSTACK_SECRET_KEY in ${join(PATHS.home, ".env")}.`);
   if (hosted.payments === "paystack" && payKey?.startsWith("sk_test_")) out("Payments are in Paystack's TEST mode: no real money moves.");
   const people = join(PATHS.home, "people");
+  if (hosted.sitesDomain !== undefined) out(`People can publish their pages at <name>.${hosted.sitesDomain}${hosted.sitesIndexed === true ? "" : ', hidden from search engines ("sitesIndexed": true shows them)'}.${hosted.reportsTo === undefined || key === undefined || hosted.mailFrom === undefined ? ' Reports about them are not emailed (set "reportsTo"); read them with: ladder reports' : ""}`);
+  const mail = key !== undefined && hosted.mailFrom !== undefined ? resendMail(key, hosted.mailFrom) : undefined;
+  const reportsTo = hosted.reportsTo;
+  const tell = mail !== undefined && reportsTo !== undefined ? (subject: string, text: string): Promise<void> => mail(reportsTo, subject, text) : undefined;
   return {
     store: new Accounts(join(PATHS.home, "people.db"), { freeDailyKobo: Math.round(hosted.freeDailyNaira * 100), freeDailyTotalKobo: Math.round(hosted.freeDailyTotalNaira * 100) }),
     sendCode: key !== undefined && hosted.mailFrom !== undefined ? resendSender(key, hosted.mailFrom) : async (email, code) => { out(`Sign-in code for ${email}: ${code}`); },
@@ -782,7 +794,52 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
     ...(hosted.termsUrl !== undefined || hosted.privacyUrl !== undefined ? { links: { ...(hosted.termsUrl !== undefined ? { terms: hosted.termsUrl } : {}), ...(hosted.privacyUrl !== undefined ? { privacy: hosted.privacyUrl } : {}) } } : {}),
     ...(hosted.payments === "paystack" && payKey !== undefined ? { payments: { ...paystack(payKey), amountsKobo: hosted.topUpNaira.map((n) => n * 100) } } : {}),
     ...(hosted.publicUrl !== undefined ? { publicUrl: hosted.publicUrl } : {}),
+    ...(hosted.sitesDomain !== undefined ? { sites: { store: new Sites(join(PATHS.home, "people.db"), join(PATHS.home, "sites")), domain: hosted.sitesDomain, indexed: hosted.sitesIndexed === true, ...(tell !== undefined ? { tell } : {}) } } : {}),
   };
+}
+
+/** The operator's view of what people have published. Works while the server is running: both read the same file. */
+function cmdSites(cmd: "sites" | "reports" | "takedown", args: string[], json: boolean): void {
+  const db = join(PATHS.home, "people.db");
+  if (!existsSync(db)) throw new Error(`nothing has been published from here (${db} does not exist). Run this as the user the service runs as.`);
+  const sites = new Sites(db, join(PATHS.home, "sites"));
+  const people = new Accounts(db, { freeDailyKobo: 0, freeDailyTotalKobo: 0 });
+  const owner = (name: string): string => { const s = sites.byName(name); return s === undefined ? "(site gone)" : (people.emailOf(s.accountId) ?? "(account deleted)"); };
+  const when = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+  try {
+    if (cmd === "sites") {
+      const all = sites.all().map((s) => ({ ...s, owner: owner(s.name) }));
+      if (json) { emitJson({ type: "sites", sites: all }); return; }
+      if (all.length === 0) out("Nothing is published.");
+      for (const s of all) out(`${s.name}  ${s.owner}  updated ${when(s.updatedAt)}  ${(s.bytes / 1024).toFixed(0)} KB${s.takenDown !== undefined ? `  TAKEN DOWN: ${s.takenDown}` : ""}`);
+    } else if (cmd === "reports") {
+      const dismiss = flag(args, "--dismiss");
+      if (dismiss !== undefined) {
+        const n = sites.settleReports(dismiss);
+        if (json) emitJson({ type: "dismissed", site: dismiss, reports: n });
+        else out(n > 0 ? `${n} report${n === 1 ? "" : "s"} about ${dismiss} marked as dealt with. The site stays up.` : `There are no open reports about ${dismiss}.`);
+        return;
+      }
+      const reports = sites.reports(bool(args, "--all")).map((r) => ({ ...r, owner: owner(r.site) }));
+      if (json) { emitJson({ type: "reports", reports }); return; }
+      if (reports.length === 0) out("No open reports.");
+      // What a visitor typed is shown with anything that could move the cursor or colour the terminal taken out.
+      const plain = (v: string): string => v.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+      for (const r of reports) out(`#${r.id}  ${when(r.at)}  ${r.site}${plain(r.page)}  (owner: ${r.owner})${r.open ? "" : "  [dealt with]"}\n    ${REPORT_REASONS[r.reason] ?? r.reason}${r.detail.length > 0 ? `: ${plain(r.detail)}` : ""}`);
+      if (reports.some((r) => r.open)) out('\nTake a site down:  ladder takedown <site> "<why>"     Leave it up:  ladder reports --dismiss <site>');
+    } else {
+      const undo = bool(args, "--undo");
+      const name = args[0];
+      const why = args.slice(1).join(" ").trim();
+      if (name === undefined || (!undo && why.length === 0)) throw new Error('usage: ladder takedown <site> "<why, as its owner will read it>"   or   ladder takedown <site> --undo');
+      if (!(undo ? sites.putBack(name) : sites.takeDown(name, why))) throw new Error(undo ? `${name} is not a site that was taken down` : `there is no site called ${name}; "ladder sites" lists them`);
+      if (json) emitJson({ type: undo ? "put_back" : "taken_down", site: name });
+      else out(undo ? `${name} is public again, and its owner can publish.` : `${name} is off the internet. Its owner (${owner(name)}) is shown why, and cannot publish until you run: ladder takedown ${name} --undo`);
+    }
+  } finally {
+    sites.close();
+    people.close();
+  }
 }
 
 async function cmdServe(args: string[], configFlag: string | undefined): Promise<void> {
@@ -817,7 +874,7 @@ async function cmdServe(args: string[], configFlag: string | undefined): Promise
     sessionFile: join(PATHS.run, "web-sessions.json"),
     onCode: (code) => out(`Pairing code: ${code}   (works once; a new one appears here after each use)`),
   });
-  if (accounts !== undefined) server.on("close", () => accounts.store.close());
+  if (accounts !== undefined) server.on("close", () => { accounts.store.close(); accounts.sites?.store.close(); });
   await new Promise<void>((done, fail) => {
     server.once("error", (err: NodeJS.ErrnoException) => fail(err.code === "EADDRINUSE" ? new Error(`port ${port} is already in use. Pick another with --port.`) : err));
     server.listen(port, host, done);
@@ -872,6 +929,7 @@ async function main(): Promise<boolean> {
       case "remove": cmdRemove(rest, json); return json;
       case "rename": cmdRename(rest, json); return json;
       case "list": cmdList(); return json;
+      case "sites": case "reports": case "takedown": cmdSites(cmd, rest, json); return json;
       case "apply": await cmdApply(rest, json); return json;
       case "discard": cmdDiscard(rest, json); return json;
       case "restore": cmdRestore(rest, json); return json;

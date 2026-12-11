@@ -139,6 +139,22 @@ function parseHosted(raw: unknown): Hosted {
     if (typeof v !== "string" || !URL.canParse(v) || new URL(v).protocol !== "https:") throw new Error(`config.hosted.${key} must be an https address`);
     hosted[key] = v;
   }
+  if (raw.sitesDomain !== undefined) {
+    const d = raw.sitesDomain;
+    if (typeof d !== "string" || d.length > 200 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) throw new Error('config.hosted.sitesDomain must be a domain name in small letters, such as "example-sites.com"');
+    const app = hosted.publicUrl !== undefined ? new URL(hosted.publicUrl).hostname.toLowerCase() : undefined;
+    // Under the app's own name a published page could reach people's sign-in to the app.
+    if (app !== undefined && (app === d || app.endsWith(`.${d}`) || d.endsWith(`.${app}`))) throw new Error("config.hosted.sitesDomain must not be the app's own address or part of it: published sites need a separate domain");
+    hosted.sitesDomain = d;
+  }
+  if (raw.sitesIndexed !== undefined) {
+    if (typeof raw.sitesIndexed !== "boolean") throw new Error("config.hosted.sitesIndexed must be true or false");
+    hosted.sitesIndexed = raw.sitesIndexed;
+  }
+  if (raw.reportsTo !== undefined) {
+    if (typeof raw.reportsTo !== "string" || !/^[^\s@<>"',;:\\]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(raw.reportsTo)) throw new Error("config.hosted.reportsTo must be an email address");
+    hosted.reportsTo = raw.reportsTo;
+  }
   if (raw.mailFrom !== undefined) {
     if (typeof raw.mailFrom !== "string" || !raw.mailFrom.includes("@")) throw new Error('config.hosted.mailFrom must be a sender, such as "Ladder AI <signin@example.com>"');
     hosted.mailFrom = raw.mailFrom;

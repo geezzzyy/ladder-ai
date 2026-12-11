@@ -34,7 +34,7 @@
     return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
   }
 
-  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", hosted: false, me: null, codeFor: "", notice: "", links: {} };
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, sites: "", site: undefined, canPublish: false };
   const proj = () => s.projects.find((p) => p.name === s.project) || {};
   const canPicture = () => !!(proj().preview && proj().managed);
 
@@ -101,7 +101,7 @@
   /** Whether this device is signed in and, where people have accounts, what they have left to spend. */
   async function whoAmI() {
     const me = await call("GET", "/api/me");
-    Object.assign(s, { paired: me.paired, hosted: !!me.accounts, me: me.accounts && me.paired ? me : null, links: me.links || {} });
+    Object.assign(s, { paired: me.paired, hosted: !!me.accounts, me: me.accounts && me.paired ? me : null, links: me.links || {}, sites: me.sites || "" });
   }
 
   /** Paystack sends the person back with the payment's reference in the address. The server checks it with Paystack; this only asks. */
@@ -142,7 +142,7 @@
       ${s.projects.length ? "<h2>Projects</h2>" : ""}
       ${s.projects.map((p) => `<button class="row" data-act="open" data-p="${esc(p.name)}" aria-current="${p.name === s.project}"><span>${esc(p.title || p.name)}</span></button>`).join("")}
       <div class="foot">
-        ${s.project ? '<button class="row" data-act="project"><span>This project<small>Rename or remove it</small></span></button>' : ""}
+        ${s.project ? '<button class="row" data-act="project"><span>This project<small>' + (s.sites ? "Publish, download, rename or remove it" : "Download, rename or remove it") + "</small></span></button>" : ""}
         <button class="row" data-act="models"><span>Models and spending<small>${s.me ? `${naira(s.me.freeKobo + s.me.balanceKobo)} left to use` : l ? `${l.ready} of ${l.total} models ready` : "Checking…"}</small></span></button>
         <button class="row" data-act="signout"><span>${s.me ? `Sign out<small>${esc(s.me.email)}</small>` : "Sign out of this device"}</span></button>
       </div></div>`;
@@ -361,15 +361,52 @@
       ${st.lineup ? st.lineup.tiers.map((t) => `<h3>${esc(t.name)}</h3><ul class="models">${t.models.map(row).join("")}</ul>`).join("") : ""}`;
   }
 
+  /** Putting the page on the internet. `s.site` is undefined until the server has said whether it is published. */
+  function publishHtml() {
+    const site = s.site;
+    if (site === undefined) return '<p class="soft">Loading…</p>';
+    const wrong = s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : "";
+    if (site && site.takenDown !== undefined) return `<h3>Published site</h3><p class="error">${esc(site.name)}.${esc(s.sites)} was taken down by the people who run this service${site.takenDown ? `: ${esc(site.takenDown)}` : "."}</p><p class="soft">It is off the internet, and you cannot publish for now. If you think this is a mistake, write to them.</p>`;
+    if (site) return `<form id="publish"><h3>Published site</h3>
+        <p>This page is on the internet at <a href="${esc(site.url)}" target="_blank" rel="noopener noreferrer">${esc(site.name)}.${esc(s.sites)}</a>. Anyone with the address can see it.</p>
+        <p class="soft">${site.upToDate ? "Visitors see the project as it is now." : "You have changed the project since you published. Visitors still see the earlier version."}</p>
+        ${wrong}
+        <div class="amounts">${site.upToDate ? "" : '<button class="btn main" type="submit">Publish the latest version</button>'}<button class="btn" type="button" data-act="unpublish">Unpublish</button></div></form>`;
+    if (!s.canPublish) return "";
+    const first = (proj().name || "").slice(0, 32).replace(/^-+|-+$/g, "");
+    return `<form id="publish"><h3>Publish</h3>
+        <p>Put this page on the internet at an address of its own. Anyone with the address can see it. Changes you make later stay private until you publish again.</p>
+        <label for="pb-name">Address</label>
+        <div class="addr"><input type="text" id="pb-name" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(first)}"><span>.${esc(s.sites)}</span></div>
+        <p class="soft">A published page cannot send what people type into a form anywhere. Links work, such as a WhatsApp button. Each page has a small “Made with Ladder AI · Report this page” line at the bottom.</p>
+        ${wrong}
+        <button class="btn main" type="submit">Publish</button></form>`;
+  }
+
+  /** Opens the dialog, then asks the server about the site: only that part is drawn again, so a name being typed is not lost. */
+  function showProject() {
+    Object.assign(s, { newError: "", site: s.sites ? undefined : null });
+    show("This project", projectHtml());
+    if (!s.sites) return;
+    const asked = s.project;
+    call("GET", `/api/site?${q()}`).then((r) => { if (asked === s.project) { s.site = r.site; s.canPublish = r.canPublish; drawPublish(); } }).catch((err) => { s.site = null; s.canPublish = false; s.newError = err.message; drawPublish(); });
+  }
+  function drawPublish() {
+    const at = $("pub");
+    if (at && dlg.open) at.innerHTML = publishHtml();
+  }
+
   function projectHtml() {
     const p = proj();
     const name = p.title || p.name;
-    return `<form id="rename"><label for="rn-title">Name</label><input type="text" id="rn-title" maxlength="80" required autocomplete="off" value="${esc(name)}">
+    return `${s.sites ? `<div id="pub">${publishHtml()}</div>` : ""}
+      <p class="keep"><a class="btn" href="/api/download?${q()}" download>Download as a zip file</a><small>Every file of the project as it is now, to keep or to put on any other web host.</small></p>
+      <form id="rename"><label for="rn-title">Name</label><input type="text" id="rn-title" maxlength="80" required autocomplete="off" value="${esc(name)}">
         <button class="btn main" type="submit">Save name</button></form>
       <form id="remove"><h3>${p.managed ? "Delete this project" : "Remove this project"}</h3>
-        <p>${p.managed ? "This deletes the project, its files, its versions and its conversation, for good. It cannot be undone." : "This removes the project from Ladder AI. The folder on the computer and everything in it are left as they are."}</p>
+        <p>${p.managed ? `This deletes the project, its files, its versions and its conversation, for good${s.sites ? ", and takes its published site off the internet" : ""}. It cannot be undone.` : "This removes the project from Ladder AI. The folder on the computer and everything in it are left as they are."}</p>
         <label for="rm-name">Type <b>${esc(name)}</b> to confirm</label><input type="text" id="rm-name" autocomplete="off" required>
-        ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
+        ${s.rmError ? `<p class="error" role="alert">${esc(s.rmError)}</p>` : ""}
         <button class="btn danger" type="submit">${p.managed ? "Delete project" : "Remove project"}</button></form>`;
   }
 
@@ -447,14 +484,21 @@
         proj().title = done.title;
         if (dlg.open) dlg.close();
         render();
-      } catch (err) { s.newError = err.message; show("This project", projectHtml()); }
+      } catch (err) { s.rmError = err.message; show("This project", projectHtml()); }
+    } else if (e.target.id === "publish") {
+      const name = $("pb-name");
+      const button = e.target.querySelector("button[type=submit]");
+      if (button) button.disabled = true;
+      try { s.site = (await call("POST", "/api/publish", Object.assign({ project: s.project }, name ? { name: name.value.trim().toLowerCase() } : {}))).site; s.newError = ""; }
+      catch (err) { s.newError = err.message; if (name) { const typed = name.value; drawPublish(); $("pb-name").value = typed; return; } }
+      drawPublish();
     } else if (e.target.id === "remove") {
       try {
         await call("POST", "/api/remove", { project: s.project, confirm: $("rm-name").value.trim() });
         if (dlg.open) dlg.close();
         s.projects = (await call("GET", "/api/projects")).projects;
         await openProject((s.projects[0] || {}).name || "");
-      } catch (err) { s.newError = err.message; show("This project", projectHtml()); }
+      } catch (err) { s.rmError = err.message; show("This project", projectHtml()); }
     } else if (e.target.id === "leave") {
       try {
         await call("POST", "/api/account/delete", { email: $("leave-email").value });
@@ -498,7 +542,13 @@
         try { window.location.assign((await call("POST", "/api/topup", { kobo: Number(d.k) })).url); }
         catch (err) { b.disabled = false; if (dlg.open) dlg.close(); fail(err); }
         return;
-      case "project": s.newError = ""; show("This project", projectHtml()); return;
+      case "project": s.rmError = ""; showProject(); return;
+      case "unpublish":
+        b.disabled = true;
+        try { s.site = (await call("POST", "/api/unpublish", { project: s.project })).site; s.newError = ""; }
+        catch (err) { s.newError = err.message; }
+        drawPublish();
+        return;
       case "leave": s.newError = ""; show("Delete my account", leaveHtml()); $("leave-email").focus(); return;
       case "other-email": Object.assign(s, { codeFor: "", pairError: "" }); render(); return;
       case "signout": try { await call("POST", "/api/unpair", {}); } catch (err) { /* Signed out here either way. */ } s.paired = false; render(); return;

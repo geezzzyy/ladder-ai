@@ -26,12 +26,21 @@ file. Before they are used:
 | 4 | Where the server is. This decides whether personal data leaves Nigeria, which the law puts conditions on. | `[SERVER COUNTRY]` | Depends on the server you rent |
 | 5 | Whether to register with the Nigeria Data Protection Commission, and whether a data protection officer is needed. | Not stated | n/a. Ask the lawyer; it depends on how many people's data is handled |
 | 6 | The cap on liability. | What the person paid in the three months before the claim, or ₦10,000, whichever is more | n/a |
+| 7 | The domain published sites live under, and how long reports about them are kept. | `[SITES DOMAIN]`, `[1 year]` | Reports are kept until deleted by hand |
 
 ## Where the drafts promise something the service cannot yet do by itself
 
-- **A copy of your data on request.** There is no export button. Until there
-  is, a request means someone zipping the person's folder by hand.
+- **A copy of your data on request.** "Download as a zip file" gives a
+  person each project's files. Their conversations, pictures not yet used and
+  spending records are not in it: a request for those still means someone
+  copying them out by hand.
 - **Deleted work leaves the backups within 14 days.** True only while the
   backup script's 14-day setting is kept, and only for the copy on the
   server; an off-site copy needs the same rule.
-- **Taking down content.** There is no screen for it; it is done by hand.
+- **Taking down content.** A published site is taken down with
+  `ladder takedown`. Closing an account, or removing a project that was never
+  published, is still done by hand.
+- **Reports are kept for [1 year].** Nothing deletes old reports yet; the
+  period is a placeholder to decide, and then to build.
+- **"You may not hide the report line."** The service cannot enforce this:
+  a page's own styles can hide it. It is a rule to act on when reported.

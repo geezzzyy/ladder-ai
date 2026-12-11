@@ -12,7 +12,10 @@ mkdir -p "$TO"
 sqlite3 "$FROM/people.db" ".backup '$TO/people-$DAY.db'"
 # A copy that cannot be read back is not a backup.
 [ "$(sqlite3 "$TO/people-$DAY.db" 'PRAGMA integrity_check;')" = ok ] || { echo "The copy of the accounts file failed its check." >&2; exit 1; }
-tar -czf "$TO/work-$DAY.tar.gz" -C "$FROM" --exclude='people/*/workspaces' --exclude='people/*/run' --exclude='people/*/catalog.json' people config.json 2>/dev/null || [ $? = 1 ]
+# Published sites are copies of saved versions, so they could be published again; they are kept so that
+# putting a backup back also puts the sites back.
+SITES=""; [ -d "$FROM/sites" ] && SITES=sites
+tar -czf "$TO/work-$DAY.tar.gz" -C "$FROM" --exclude='people/*/workspaces' --exclude='people/*/run' --exclude='people/*/catalog.json' people config.json $SITES 2>/dev/null || [ $? = 1 ]
 find "$TO" -name 'people-*.db' -mtime +14 -delete
 find "$TO" -name 'work-*.tar.gz' -mtime +14 -delete
 # Somewhere other than this machine, if one has been named.

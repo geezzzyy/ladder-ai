@@ -166,4 +166,14 @@ export interface Hosted {
   /** Where the terms of use and the privacy policy can be read; shown on the sign-in screen. */
   termsUrl?: string;
   privacyUrl?: string;
+  /**
+   * Set to let people publish. Each site is served at its own name under this
+   * domain (mama-put.example-sites.com), which must be a different registered
+   * domain from the app's: published pages are strangers' pages.
+   */
+  sitesDomain?: string;
+  /** Whether search engines may list published sites. Left out: they are asked not to. */
+  sitesIndexed?: boolean;
+  /** Where reports about published sites are emailed. Left out: they are only kept, for "ladder reports". */
+  reportsTo?: string;
 }

@@ -354,6 +354,9 @@ git clone https://github.com/geezzzyy/ladder-ai.git && cd ladder-ai
 sudo sh deploy/setup.sh app.example.com "Ladder AI <signin@example.com>"
 ```
 
+Add a third argument, a **second domain** you own (`example-sites.com`), to
+let people publish what they make; see "Publishing" below.
+
 It creates an unprivileged `ladder` user, installs what is needed, puts
 ladder in `/opt/ladder` (owned by root, so the service cannot change its own
 program), writes the systemd service, sets up https through Caddy, opens the
@@ -418,6 +421,9 @@ projects, conversations and spending of their own.
   In Paystack's dashboard set the webhook address to
   `https://<your address>/api/paystack/notice`.
 
+- **Taking work away.** "Download as a zip file", under "This project",
+  gives a person every file of the project's current version.
+
 - **Terms and privacy.** `"termsUrl"` and `"privacyUrl"` in `hosted` are
   linked from the sign-in screen. `legal/` holds drafts of both, written to
   match what the code keeps and sends; they need a lawyer's review and your
@@ -426,6 +432,65 @@ projects, conversations and spending of their own.
   by typing their address. Their projects, conversations, pictures, sign-in
   and address are removed for good. The list of their payments stays, with no
   address on it, and any paid balance left is given up (they are told first).
+
+### Publishing
+
+Add `"sitesDomain": "example-sites.com"` to `hosted` and people can put a
+project on the internet from "This project": they choose a name, and the page
+is public at `https://<name>.example-sites.com`.
+
+- **A second domain, not the app's.** Published pages are written by a model
+  for a stranger. At an address under the app's own domain, a browser would
+  let such a page interfere with people's sign-in to the app. Ladder refuses
+  a `sitesDomain` that is the app's address or part of it, but it cannot tell
+  that `sites.example.com` and `app.example.com` are one registration: use a
+  separately registered domain. Point `*.example-sites.com` at the server.
+- **A copy of one saved version.** Publishing copies the project's current
+  version to `~/.ladder/sites/<name>/`. Work in progress and later changes
+  are not public until the person publishes again. Only what a web page is
+  made of is copied: no hidden files, keys, source files or links.
+- **Pages that keep to themselves.** A published page may load from and send
+  to its own address only. A form cannot post anywhere and scripts cannot
+  send anything in the background, so contact forms do not work; links do,
+  including WhatsApp links. **This does not make a harmful page harmless:**
+  a page can still link or redirect a visitor to another site, and no server
+  setting can prevent that. Reports and take-downs are what deal with it.
+- **Reports.** Every published page gets a "Made with Ladder AI · Report
+  this page" line at its foot. A hostile page can hide the line with its own
+  styles, but the form is always at `/_ladder/report` on every site. Reports
+  are kept, and emailed if `"reportsTo": "you@example.com"` is set (one
+  message an hour for each site at most). Nothing about the person reporting
+  is stored.
+- **Taking a site down.** Run these as the service's user
+  (`sudo -u ladder ladder …`); they work while the service is running:
+
+  ```bash
+  ladder reports                          # what visitors have reported
+  ladder sites                            # every site and whose it is
+  ladder takedown mama-put "It copies a bank's sign-in page."
+  ladder takedown mama-put --undo
+  ladder reports --dismiss mama-put       # leave it up
+  ```
+
+  A site taken down shows "This site has been taken down" at once. Its owner
+  sees the reason in the app and cannot publish anything until you undo it.
+  Deleting and re-creating an account gets round that stop; the name itself
+  stays out of use.
+- **Limits.** Three sites each, 20 MB and 2,000 files a site, and names that
+  could pass for a bank, a well-known company or the service are refused.
+- **Search engines** are asked not to list published sites
+  (`"sitesIndexed": true` changes that). Keep it off until you have seen
+  what people publish: it lowers what abuse can gain, and protects the
+  domain's name.
+- **Certificates.** `deploy/setup.sh` sets Caddy to fetch a certificate for
+  each site the first time it is visited, after asking ladder whether the
+  name is a real site. Let's Encrypt issues about 50 certificates a week for
+  one domain, so at most that many new sites a week can go live this way.
+- **Clean-up.** Unpublishing, deleting the project or deleting the account
+  takes the site off the internet and frees its name.
+
+To try it on one computer, use `"sitesDomain": "sites.localhost"`: browsers
+open `http://<name>.sites.localhost:4477` without any set-up.
 
 There is no refunds screen: a refund is made in Paystack's dashboard. Treat
 this as a pilot with people you know until it has run on a real server. Check that your model provider's terms let you charge other people

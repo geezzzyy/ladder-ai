@@ -23,7 +23,16 @@ and there is no advertising or tracking.
 | A record of each task: the project, what you asked for, which AI model did it, how long it took and what it cost | To work out what you owe, to keep within your budget, and to learn which models do which work well | Until you delete your account |
 | How much of the free allowance you used each day | To apply the allowance | Until you delete your account |
 | Payments: the amount, the date and the payment's reference number | To add the money to your balance, and because records of money must be kept | [6 years], even after your account is deleted, with your email address removed |
+| Sites you publish: a copy of the project's files, the name you chose, and when you published | To show the site to visitors | Until you unpublish it, or delete the project or your account. If we took the site down, the record of that, with the name, is kept |
+| Reports about published sites: the page, the reason chosen and anything the person wrote | To find and remove harmful sites | [1 year] |
+| The internet address (IP) a report was sent from | To stop one computer sending reports without end | Up to one hour, in memory only; never written down |
 | The internet address (IP) you asked for a sign-in code from | To stop one computer asking for codes without end | Up to one hour, in memory only; never written down |
+
+**What you publish is public.** Anyone with the address can see a published
+site and everything on it, so do not put on it anything you would not want
+strangers to read. We ask search engines not to list published sites, but we
+cannot make them obey. People who visit a published site or report one do
+not need an account, and we keep nothing about them beyond the report itself.
 
 We do not keep your card or bank details: you give those to Paystack, not to
 us. We do not ask for your name, phone number, age or location.
@@ -76,7 +85,11 @@ requires.
 ## 4. Deleting
 
 - **A project**: from "This project" in the menu. Its files, versions and
-  conversation are removed at once.
+  conversation are removed at once, and its published site is taken off the
+  internet.
+- **A published site**: "Unpublish", in the same place. The public copy is
+  removed at once. Copies that other people or search engines made while it
+  was public are not ours to remove.
 - **Your account**: from "Models and spending". Your projects, conversations,
   pictures, sign-in and email address are removed at once. The list of your
   payments stays, without your email address. So that a deleted account

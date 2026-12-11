@@ -11,6 +11,7 @@ import { checkName, OPENS_CHECK } from "./pagecheck.js";
 import { paidNotice, type Payments } from "./paystack.js";
 import { findPicture, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
+import { currentVersion, filesAt, MAX_DOWNLOAD_BYTES, readBlob, REPORT_REASONS, sendSite, siteNameProblem, SiteProblem, writeZip, type Site, type Sites } from "./sites.js";
 import type { AttemptRecord, ProjectConfig } from "./types.js";
 
 /**
@@ -51,6 +52,15 @@ export interface AccountsOptions {
   erase: (accountId: string) => void;
   /** Set to let people add money: how payments are taken, and the amounts offered, in kobo. */
   payments?: Payments & { amountsKobo: number[] };
+  /** Set to let people publish: each site is served at its own name under `domain`, which must not be the app's own. */
+  sites?: {
+    store: Sites;
+    domain: string;
+    /** Whether search engines may list published sites. */
+    indexed: boolean;
+    /** Tells the operator about a report. Left out: reports are only kept, to be read with "ladder reports". */
+    tell?: (subject: string, text: string) => Promise<void>;
+  };
 }
 
 export interface ServeOptions extends Space {
@@ -128,6 +138,7 @@ const MAX_PREVIEWS = 200;
 /** Each project can hold as much as one job may write, so a person's projects are counted. */
 const MAX_PROJECTS_EACH = 12;
 const SIGN_INS_PER_HOUR = 12;
+const REPORTS_PER_HOUR = 5;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The caller sent something unusable; distinct from the server itself failing. */
@@ -174,6 +185,17 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (sp === undefined && accounts !== undefined) { sp = accounts.space(id); spaces.set(id, sp); }
     return sp ?? opts;
   };
+  const sitesOn = accounts?.sites;
+  /** A site's own address. Behind the proxy that is https on the usual port; tried out on one computer, it is this server's port. */
+  const siteOrigin = (name: string, req: IncomingMessage): string => `${publicUrl !== undefined ? "https" : "http"}://${name}.${sitesOn?.domain ?? ""}${publicUrl !== undefined ? "" : `:${req.socket.localPort ?? ""}`}`;
+  /** What the owner is shown about their site. `current` is the project's version now: publishing again is only offered when it differs. */
+  const publicSite = (site: Site, req: IncomingMessage, current: string | undefined): object => ({ name: site.name, url: siteOrigin(site.name, req), updatedAt: site.updatedAt, upToDate: current === site.version, ...(site.takenDown !== undefined ? { takenDown: site.takenDown } : {}) });
+  /** Reports made from each address in the last hour, and when the operator was last written to about each site. */
+  const reportAsks = new Map<string, number[]>();
+  const toldAbout = new Map<string, number>();
+  /** People whose download is being put together: one each at a time, since each is read into memory file by file. */
+  const downloading = new Set<string>();
+
   /** Sign-in codes asked for from each address in the last hour: one computer must not be able to send mail to thousands. */
   const codeAsks = new Map<string, number[]>();
   const kobo = (usd: number): number => Math.ceil(usd * (accounts?.koboPerUsd ?? 0));
@@ -338,7 +360,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       const me = session(req);
       if (accounts === undefined) return send(res, 200, { paired: me !== undefined });
       // What each person has left is shown in naira: it is what they pay in.
-      return send(res, 200, { paired: me !== undefined, accounts: true, ...(accounts.links !== undefined ? { links: accounts.links } : {}), ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd, ...(accounts.payments !== undefined ? { topUps: accounts.payments.amountsKobo } : {}) } : {}) });
+      return send(res, 200, { paired: me !== undefined, accounts: true, ...(accounts.links !== undefined ? { links: accounts.links } : {}), ...(sitesOn !== undefined && me !== undefined ? { sites: sitesOn.domain } : {}), ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd, ...(accounts.payments !== undefined ? { topUps: accounts.payments.amountsKobo } : {}) } : {}) });
     }
     if (accounts !== undefined && route === "POST /api/signin/start") {
       const email = cleanEmail((await readJson(req)).email);
@@ -372,6 +394,12 @@ export function createLadderServer(opts: ServeOptions): Server {
       return send(res, 200, { paired: true }, { "Set-Cookie": cookieFor(signed.token, SESSION_DAYS * 86400) });
     }
     if (accounts !== undefined && route === "POST /api/pair") return send(res, 404, { error: "Not found." });
+    if (sitesOn !== undefined && route === "GET /api/site/known") {
+      // Asked by the https proxy before it gets a certificate for a name: only for sites that exist, or anyone could make it fetch thousands.
+      const asked = (url.searchParams.get("domain") ?? "").toLowerCase();
+      const name = asked.endsWith(`.${sitesOn.domain}`) ? asked.slice(0, -sitesOn.domain.length - 1) : "";
+      return send(res, siteNameProblem(name) === undefined && sitesOn.store.byName(name) !== undefined ? 200 : 404, {});
+    }
     const pay = accounts?.payments;
     if (accounts !== undefined && pay !== undefined && route === "POST /api/paystack/notice") {
       // No session: this is Paystack's server telling ours. Its signature over the exact bytes is what proves it.
@@ -453,6 +481,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       if (who.account === undefined || typed !== who.account.email) return send(res, 400, { error: "Type your email address exactly to delete your account." });
       if ([...jobs.values()].some((j) => j.who.id === who.id)) return send(res, 409, { error: "A task of yours is still running. Stop it first." });
       // Files first: if they cannot be removed the account is still there to try again, not gone with its work left behind.
+      sitesOn?.store.forgetAccount(who.id);
       accounts.erase(who.id);
       accounts.store.remove(who.id);
       feedsBy.delete(who.id);
@@ -521,6 +550,31 @@ export function createLadderServer(opts: ServeOptions): Server {
       return;
     }
 
+    if (sitesOn !== undefined && route === "GET /api/site") {
+      const found = project(space, url.searchParams.get("project"));
+      if (!found) return send(res, 404, { error: "No such project." });
+      const site = sitesOn.store.of(who.id, found[0]);
+      const current = site !== undefined ? await currentVersion(found[1].path).catch(() => undefined) : undefined;
+      return send(res, 200, { site: site !== undefined ? publicSite(site, req, current) : null, canPublish: found[1].managed === true && found[1].verify.includes(OPENS_CHECK) });
+    }
+    if (route === "GET /api/download") {
+      const found = project(space, url.searchParams.get("project"));
+      if (!found) return send(res, 404, { error: "No such project." });
+      if (downloading.has(who.id)) return send(res, 409, { error: "A download of yours is already being put together. Wait for it to finish." });
+      downloading.add(who.id);
+      try {
+        const files = await filesAt(found[1].path, await currentVersion(found[1].path));
+        const bytes = files.reduce((sum, f) => sum + f.size, 0);
+        if (bytes > MAX_DOWNLOAD_BYTES) return send(res, 413, { error: `This project is ${Math.round(bytes / 1048576)} MB, which is more than can be downloaded from here (${MAX_DOWNLOAD_BYTES / 1048576} MB).` });
+        res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${found[0]}.zip"`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        // Once the download has begun there is no way left to send an error: a broken one is cut short instead.
+        await writeZip(res, files.map((f) => ({ path: f.path, read: () => readBlob(found[1].path, f) }))).then(() => res.end(), () => res.destroy());
+      } finally {
+        downloading.delete(who.id);
+      }
+      return;
+    }
+
     if (req.method !== "POST") return send(res, 404, { error: "Not found." });
     const body = await readJson(req);
     const found = project(space, body.project);
@@ -572,6 +626,24 @@ export function createLadderServer(opts: ServeOptions): Server {
       if (title.length === 0 || title.length > 80 || title.startsWith("-")) return send(res, 400, { error: "Give the project a name (up to 80 characters)." });
       return send(res, 200, { title: (await cliJson(space, ["rename", "--json", found[0], title])).title });
     }
+    if (sitesOn !== undefined && route === "POST /api/publish") {
+      if (found[1].managed !== true || !found[1].verify.includes(OPENS_CHECK)) return send(res, 400, { error: "Only web pages made here can be published." });
+      // The name is asked for the first time. After that, publishing again keeps it unless another is given.
+      const name = typeof body.name === "string" ? body.name.trim().toLowerCase() : sitesOn.store.of(who.id, found[0])?.name;
+      if (name === undefined) return send(res, 400, { error: "Choose a name for the site's address." });
+      try {
+        const site = await sitesOn.store.publish(who.id, found[0], name, found[1].path);
+        return send(res, 200, { site: publicSite(site, req, site.version) });
+      } catch (err) {
+        if (err instanceof SiteProblem) return send(res, 400, { error: err.message });
+        throw err;
+      }
+    }
+    if (sitesOn !== undefined && route === "POST /api/unpublish") {
+      if (sitesOn.store.of(who.id, found[0])?.takenDown !== undefined) return send(res, 400, { error: "This site was taken down. It is already off the internet." });
+      sitesOn.store.unpublish(who.id, found[0]);
+      return send(res, 200, { site: null });
+    }
     if (route === "POST /api/remove") {
       // The name typed out, so a project cannot be lost to a slip of the thumb.
       if (typeof body.confirm !== "string" || body.confirm.length === 0 || (body.confirm !== found[0] && body.confirm !== found[1].title)) return send(res, 400, { error: "Type the project's name exactly to remove it." });
@@ -579,6 +651,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       // A project ladder made is deleted, files and all. A folder that was only pointed at is let go of and left as it is.
       const gone = await cliJson(space, ["remove", "--json", found[0], ...(found[1].managed === true ? ["--delete-files"] : [])]);
       if (gone.deletedFiles === true) feeds.forget(found[0]);
+      sitesOn?.store.unpublish(who.id, found[0]);
       for (const [t, p] of previews) if (p.owner === who.id && p.project === found[0]) previews.delete(t);
       return send(res, 200, { removed: true, deletedFiles: gone.deletedFiles === true });
     }
@@ -606,10 +679,42 @@ export function createLadderServer(opts: ServeOptions): Server {
     return send(res, 200, await cliJson(space, [action, "--json", found[0], "--run", runId]));
   }
 
+  /** One request to a published site. */
+  function site(req: IncomingMessage, res: ServerResponse, url: URL, name: string): void {
+    if (sitesOn === undefined) return;
+    const found = siteNameProblem(name) === undefined ? sitesOn.store.byName(name) : undefined;
+    sendSite(req, res, url, {
+      site: found,
+      folder: found !== undefined ? sitesOn.store.folder(found.name) : undefined,
+      indexed: sitesOn.indexed,
+      report: (page, reason, detail) => {
+        // A report that could not be kept anyway does not count against the visitor's few.
+        if (found === undefined || REPORT_REASONS[reason] === undefined) return false;
+        const from = caller(req);
+        const recent = (reportAsks.get(from) ?? []).filter((t) => t > Date.now() - 3_600_000);
+        if (recent.length >= REPORTS_PER_HOUR) return false;
+        reportAsks.set(from, [...recent, Date.now()]);
+        if (reportAsks.size > 10_000) for (const [k, v] of reportAsks) if (v.every((t) => t <= Date.now() - 3_600_000)) reportAsks.delete(k);
+        if (!sitesOn.store.report(found.name, page, reason, detail)) return false;
+        // One message an hour for each site, however many reports come: the rest wait in "ladder reports".
+        if (sitesOn.tell !== undefined && (toldAbout.get(found.name) ?? 0) < Date.now() - 3_600_000) {
+          toldAbout.set(found.name, Date.now());
+          sitesOn.tell(`Report: ${found.name}`, `Someone reported ${siteOrigin(found.name, req)}${page.startsWith("/") ? page.slice(0, 300) : "/"}\n\nReason: ${REPORT_REASONS[reason] ?? reason}\n${detail.length > 0 ? `They wrote: ${detail.slice(0, 1000)}\n` : ""}\nTo read every open report: ladder reports\nTo take the site down: ladder takedown ${found.name} "<why>"\n`).catch((err: unknown) => {
+            process.stderr.write(`warning: could not send a report by email (${err instanceof Error ? err.message : String(err)}); it is kept, and "ladder reports" shows it.\n`);
+          });
+        }
+        return true;
+      },
+    });
+  }
+
   const server = createServer((req, res) => {
     // Anyone who can reach the port chooses this text, so a malformed one must not bring the server down.
     if (!URL.canParse(req.url ?? "/", "http://localhost")) { send(res, 400, { error: "Bad request." }); return; }
     const url = new URL(req.url ?? "/", "http://localhost");
+    // A published site's address. Dealt with before anything else: on these names there is no app, no API and nobody signed in.
+    const named = hostName(req.headers.host);
+    if (sitesOn !== undefined && (named === sitesOn.domain || named.endsWith(`.${sitesOn.domain}`))) { site(req, res, url, named.slice(0, Math.max(0, named.length - sitesOn.domain.length - 1))); return; }
     // A request naming a host this server does not answer to comes from a hostile page (DNS rebinding).
     if (!hosts().has(hostName(req.headers.host)) && hostName(req.headers.host) !== publicUrl?.hostname.toLowerCase()) { send(res, 403, { error: "Unknown host." }); return; }
     // Changes must come from the app's own pages, as JSON: a form on another site can send neither.

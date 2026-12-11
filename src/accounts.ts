@@ -152,6 +152,11 @@ export class Accounts {
   }
 
   /** The account a session token belongs to, if the token is still good. */
+  /** The address an account signs in with, for the operator to write to. Undefined once the account is deleted. */
+  emailOf(accountId: string): string | undefined {
+    return (this.db.prepare("SELECT email FROM accounts WHERE id = ? AND deleted_at IS NULL").get(accountId) as { email: string } | undefined)?.email;
+  }
+
   bySession(token: string): Account | undefined {
     const r = this.db.prepare("SELECT a.id, a.email, a.balance_kobo, a.created_at FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?")
       .get(hash(token), this.now()) as { id: string; email: string; balance_kobo: number; created_at: number } | undefined;
