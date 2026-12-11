@@ -174,6 +174,8 @@ export interface Hosted {
   sitesDomain?: string;
   /** Whether search engines may list published sites. Left out: they are asked not to. */
   sitesIndexed?: boolean;
+  /** How many days reports about published sites are kept. Left out: 365. */
+  reportsKeepDays?: number;
   /** Where reports about published sites are emailed. Left out: they are only kept, for "ladder reports". */
   reportsTo?: string;
 }

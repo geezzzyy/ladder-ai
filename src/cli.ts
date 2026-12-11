@@ -86,6 +86,12 @@ Where ladder is run for other people and they can publish:
   ladder takedown <site> "<why>"                   take a site off the internet; its owner is shown why
   ladder takedown <site> --undo                    put it back
 
+Where people can pay:
+  ladder refunds [--all]                           who has asked for their unused balance back
+  ladder refund <id> [--less <naira>]              send it back through Paystack, to the payments it came from;
+                                                   --less keeps that much back (the processor's fee, say)
+  ladder refund <id> --decline "<why>"             return it to their balance instead
+
 <project> is a registered name, or "." when you are inside a registered project.
 Options, placed straight after the command: --json (machine-readable output), --config <file>,\n--thread <id> (continue a conversation: run and ask remember earlier messages and build on earlier results).\nAlso: --help, --version`;
 
@@ -794,8 +800,63 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
     ...(hosted.termsUrl !== undefined || hosted.privacyUrl !== undefined ? { links: { ...(hosted.termsUrl !== undefined ? { terms: hosted.termsUrl } : {}), ...(hosted.privacyUrl !== undefined ? { privacy: hosted.privacyUrl } : {}) } } : {}),
     ...(hosted.payments === "paystack" && payKey !== undefined ? { payments: { ...paystack(payKey), amountsKobo: hosted.topUpNaira.map((n) => n * 100) } } : {}),
     ...(hosted.publicUrl !== undefined ? { publicUrl: hosted.publicUrl } : {}),
-    ...(hosted.sitesDomain !== undefined ? { sites: { store: new Sites(join(PATHS.home, "people.db"), join(PATHS.home, "sites")), domain: hosted.sitesDomain, indexed: hosted.sitesIndexed === true, ...(tell !== undefined ? { tell } : {}) } } : {}),
+    ...(hosted.sitesDomain !== undefined ? { sites: { store: new Sites(join(PATHS.home, "people.db"), join(PATHS.home, "sites")), domain: hosted.sitesDomain, indexed: hosted.sitesIndexed === true, ...(hosted.reportsKeepDays !== undefined ? { keepReportsDays: hosted.reportsKeepDays } : {}), ...(tell !== undefined ? { tell } : {}) } } : {}),
   };
+}
+
+/** Money people have asked to have back. Sending it is the one place ladder pays out, so nothing here happens without the operator typing it. */
+async function cmdRefunds(cmd: "refunds" | "refund", args: string[], json: boolean): Promise<void> {
+  const db = join(PATHS.home, "people.db");
+  if (!existsSync(db)) throw new Error(`there are no accounts here (${db} does not exist). Run this as the user the service runs as.`);
+  const people = new Accounts(db, { freeDailyKobo: 0, freeDailyTotalKobo: 0 });
+  const naira = (kobo: number): string => `₦${(kobo / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
+  try {
+    if (cmd === "refunds") {
+      const list = people.refunds(bool(args, "--all"));
+      if (json) { emitJson({ type: "refunds", refunds: list }); return; }
+      if (list.length === 0) out("Nobody is waiting for a refund.");
+      for (const r of list) out(`#${r.id}  ${new Date(r.askedAt).toISOString().slice(0, 10)}  ${r.email}  asked for ${naira(r.kobo)}${r.sentKobo > 0 ? `, ${naira(r.sentKobo)} sent` : ""}${r.outcome !== undefined ? `  [${r.outcome}${r.note ? `: ${r.note}` : ""}]` : ""}`);
+      if (list.some((r) => r.outcome === undefined)) out('\nSend one back:  ladder refund <id>     Turn one down:  ladder refund <id> --decline "<why>"');
+      return;
+    }
+    const why = flag(args, "--decline");
+    const lessFlag = flag(args, "--less");
+    const id = Number(args[0]);
+    const refund = people.refunds().find((r) => r.id === id);
+    if (!Number.isInteger(id) || refund === undefined) throw new Error('usage: ladder refund <id> [--less <naira>]   or   ladder refund <id> --decline "<why>". "ladder refunds" lists the ids.');
+    if (why !== undefined) {
+      if (refund.sentKobo > 0) throw new Error(`part of #${id} has already been sent back, so it cannot be declined. Run "ladder refund ${id}" to finish it.`);
+      const back = people.closeRefund(id, 0, why) ?? 0;
+      if (json) emitJson({ type: "refund_declined", id, returnedKobo: back });
+      else out(`Declined. ${naira(back)} is back in ${refund.email}'s balance.`);
+      return;
+    }
+    const less = lessFlag === undefined ? 0 : Math.round(Number(lessFlag) * 100);
+    const open = refund.kobo - refund.sentKobo;
+    if (!Number.isFinite(less) || less < 0 || less >= open) throw new Error(`--less must be an amount in naira smaller than the ${naira(open)} still to send`);
+    const key = process.env.PAYSTACK_SECRET_KEY;
+    if (key === undefined || !key.startsWith("sk_")) throw new Error(`sending money back needs your Paystack secret key: put PAYSTACK_SECRET_KEY in ${join(PATHS.home, ".env")}.`);
+    if (key.startsWith("sk_test_") && !json) out("Paystack is in TEST mode: no real money moves.");
+    const pay = paystack(key);
+    let sent = 0;
+    for (const part of people.refundParts(id, open - less)) {
+      try {
+        await pay.refund(part.ref, part.kobo);
+      } catch (err) {
+        // What went through stays recorded, so running this again sends only the rest.
+        throw new Error(`Paystack did not take the refund against payment ${part.ref} (${err instanceof Error ? err.message : String(err)}). ${sent > 0 ? `${naira(sent)} was sent before that. ` : ""}Nothing is lost: run "ladder refund ${id}" again when it is put right.`);
+      }
+      people.refundSent(id, part.ref, part.kobo);
+      sent += part.kobo;
+    }
+    const total = refund.sentKobo + sent;
+    const back = people.closeRefund(id, total > 0 ? less : 0, total > 0 ? "" : "There was no payment to send it back to") ?? 0;
+    if (json) { emitJson({ type: "refunded", id, sentKobo: total, keptKobo: total > 0 ? less : 0, returnedKobo: back }); return; }
+    if (total === 0) out(`Nothing could be sent: ${refund.email} has no payment through Paystack to send it back to. ${naira(back)} is back in their balance.`);
+    else out(`${naira(total)} is on its way back to ${refund.email}; Paystack takes a few working days to deliver it.${less > 0 ? ` ${naira(less)} was kept.` : ""}${back > 0 ? ` ${naira(back)} could not be matched to a payment and is back in their balance.` : ""}`);
+  } finally {
+    people.close();
+  }
 }
 
 /** The operator's view of what people have published. Works while the server is running: both read the same file. */
@@ -930,6 +991,7 @@ async function main(): Promise<boolean> {
       case "rename": cmdRename(rest, json); return json;
       case "list": cmdList(); return json;
       case "sites": case "reports": case "takedown": cmdSites(cmd, rest, json); return json;
+      case "refunds": case "refund": await cmdRefunds(cmd, rest, json); return json;
       case "apply": await cmdApply(rest, json); return json;
       case "discard": cmdDiscard(rest, json); return json;
       case "restore": cmdRestore(rest, json); return json;

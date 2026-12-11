@@ -385,6 +385,34 @@ describe("adding money", () => {
     for (let i = 0; i < 10; i++) await begin(ada, 50_000);
     expect((await post("/api/topup", { kobo: 50_000 }, ada)).status).toBe(429);
   });
+  it("lets a person ask for their unused balance back, which sets it aside until it is dealt with", async () => {
+    const ada = await signIn("ada@example.com");
+    expect((await post("/api/refund/ask", { confirm: true }, ada)).status).toBe(400);
+    const ref = await begin(ada, 150_000);
+    paidAs[ref] = { status: "success", amount: 150_000, currency: "NGN" };
+    await post("/api/topup/check", { reference: ref }, ada);
+    expect((await post("/api/refund/ask", {}, ada)).status).toBe(400);
+    expect((await post("/api/refund/ask", { confirm: true })).status).toBe(401);
+    const asked = await post("/api/refund/ask", { confirm: true }, ada);
+    expect(await asked.json()).toMatchObject({ balanceKobo: 0, refund: { waitingKobo: 150_000 } });
+    expect(await me(ada)).toMatchObject({ balanceKobo: 0, refund: { waitingKobo: 150_000 } });
+    expect((await post("/api/refund/ask", { confirm: true }, ada)).status).toBe(400);
+    // Declined by the operator: it is theirs to spend again, and they are told.
+    store.closeRefund(store.refunds()[0]?.id ?? 0, 0, "Please write to us first");
+    expect(await me(ada)).toMatchObject({ balanceKobo: 150_000, refund: { outcome: "declined", note: "Please write to us first" } });
+  });
+
+  it("will not set a balance aside while a task that may spend it is running", async () => {
+    const ada = await signIn("ada@example.com");
+    const ref = await begin(ada, 50_000);
+    paidAs[ref] = { status: "success", amount: 50_000, currency: "NGN" };
+    await post("/api/topup/check", { reference: ref }, ada);
+    const p = await make(ada, "Busy");
+    await post("/api/run", { project: p, mode: "ask", task: "slow cost 0.01" }, ada);
+    expect((await post("/api/refund/ask", { confirm: true }, ada)).status).toBe(409);
+    await answer(ada, p);
+    expect((await post("/api/refund/ask", { confirm: true }, ada)).status).toBe(200);
+  });
 });
 
 describe("where nobody can pay", () => {

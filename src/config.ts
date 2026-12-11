@@ -151,6 +151,10 @@ function parseHosted(raw: unknown): Hosted {
     if (typeof raw.sitesIndexed !== "boolean") throw new Error("config.hosted.sitesIndexed must be true or false");
     hosted.sitesIndexed = raw.sitesIndexed;
   }
+  if (raw.reportsKeepDays !== undefined) {
+    if (typeof raw.reportsKeepDays !== "number" || !Number.isInteger(raw.reportsKeepDays) || raw.reportsKeepDays < 1 || raw.reportsKeepDays > 3650) throw new Error("config.hosted.reportsKeepDays must be a whole number of days, from 1 to 3650");
+    hosted.reportsKeepDays = raw.reportsKeepDays;
+  }
   if (raw.reportsTo !== undefined) {
     if (typeof raw.reportsTo !== "string" || !/^[^\s@<>"',;:\\]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(raw.reportsTo)) throw new Error("config.hosted.reportsTo must be an email address");
     hosted.reportsTo = raw.reportsTo;

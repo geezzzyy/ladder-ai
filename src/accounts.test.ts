@@ -185,3 +185,78 @@ describe("what a person can spend", () => {
     expect(a.entries(eve.id)).toEqual([]);
   });
 });
+
+describe("asking for unused money back", () => {
+  const paid = (a: Accounts, id: string, kobo: number): string => { const ref = a.startPayment(id, kobo); expect(a.confirmPayment(ref, kobo, "NGN")).toBe(kobo); return ref; };
+
+  it("sets the whole balance aside at once, one request at a time", () => {
+    const { a, clock } = fresh();
+    const ada = person(a, clock, "ada@example.com");
+    expect(a.askRefund(ada.id)).toBeUndefined();
+    paid(a, ada.id, 50_000);
+    const asked = a.askRefund(ada.id);
+    expect(asked).toMatchObject({ accountId: ada.id, email: "ada@example.com", kobo: 50_000, sentKobo: 0 });
+    expect(a.allowance(ada.id).balanceKobo).toBe(0);
+    expect(a.askRefund(ada.id)).toBeUndefined();
+    // Money added while it waits is a new balance, not part of the request.
+    paid(a, ada.id, 20_000);
+    expect(a.refundAsked(ada.id)?.kobo).toBe(50_000);
+    expect(a.allowance(ada.id).balanceKobo).toBe(20_000);
+  });
+
+  it("is sent back against the payments it came from, newest first, and never more than each was", () => {
+    const { a, clock } = fresh();
+    const ada = person(a, clock, "ada@example.com");
+    const first = paid(a, ada.id, 50_000);
+    clock.now += 1000;
+    const second = paid(a, ada.id, 150_000);
+    a.charge(ada.id, 1000 + 30_000, 1, "work"); // The free allowance, then 30,000 of what was paid.
+    const id = a.askRefund(ada.id)?.id ?? 0;
+    expect(a.refundParts(id, 170_000)).toEqual([{ ref: second, kobo: 150_000 }, { ref: first, kobo: 20_000 }]);
+    a.refundSent(id, second, 150_000);
+    // Cut short after the first part: what is left is only the rest.
+    expect(a.refundParts(id, 170_000)).toEqual([{ ref: first, kobo: 20_000 }]);
+    a.refundSent(id, first, 20_000);
+    expect(a.closeRefund(id, 0, "")).toBe(0);
+    expect(a.lastRefund(ada.id)).toMatchObject({ outcome: "refunded", sentKobo: 170_000 });
+    expect(a.refundAsked(ada.id)).toBeUndefined();
+    expect(a.closeRefund(id, 0, "")).toBeUndefined();
+    // A payment already sent back cannot be sent back again.
+    paid(a, ada.id, 50_000);
+    const again = a.askRefund(ada.id)?.id ?? 0;
+    expect(a.refundParts(again, 50_000).map((p) => p.kobo)).toEqual([50_000]);
+    expect(a.refundParts(again, 50_000)[0]?.ref).not.toBe(second);
+  });
+
+  it("returns to the balance whatever is neither sent nor kept, and all of it when declined", () => {
+    const { a, clock } = fresh();
+    const ada = person(a, clock, "ada@example.com");
+    const ref = paid(a, ada.id, 50_000);
+    a.topUp(ada.id, 10_000, "gift-1", "Added by hand"); // No payment to send this part back to.
+    const id = a.askRefund(ada.id)?.id ?? 0;
+    expect(a.refundParts(id, 60_000 - 750)).toEqual([{ ref, kobo: 50_000 }]);
+    a.refundSent(id, ref, 50_000);
+    expect(a.closeRefund(id, 750, "")).toBe(9250);
+    expect(a.allowance(ada.id).balanceKobo).toBe(9250);
+
+    const ben = person(a, clock, "ben@example.com");
+    paid(a, ben.id, 50_000);
+    const no = a.askRefund(ben.id)?.id ?? 0;
+    expect(a.closeRefund(no, 0, "Used after asking")).toBe(50_000);
+    expect(a.allowance(ben.id).balanceKobo).toBe(50_000);
+    expect(a.lastRefund(ben.id)).toMatchObject({ outcome: "declined", note: "Used after asking" });
+    // Every kobo is accounted for: what came in equals what is held, was spent, sent back or kept.
+    expect(a.entries(ben.id).reduce((sum, e) => sum + e.kobo, 0)).toBe(50_000);
+  });
+
+  it("can still be paid after the account is deleted, with nothing returned to a balance nobody has", () => {
+    const { a, clock } = fresh();
+    const ada = person(a, clock, "ada@example.com");
+    const ref = paid(a, ada.id, 50_000);
+    const id = a.askRefund(ada.id)?.id ?? 0;
+    a.remove(ada.id);
+    expect(a.refunds()).toMatchObject([{ id, kobo: 50_000 }]);
+    a.refundSent(id, ref, 40_000);
+    expect(a.closeRefund(id, 0, "")).toBe(0);
+  });
+});

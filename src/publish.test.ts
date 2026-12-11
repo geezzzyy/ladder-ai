@@ -397,3 +397,46 @@ describe("downloading a project", () => {
     expect((await ask(`/api/download?project=${p.name}`)).status).toBe(401);
   });
 });
+
+describe("downloading everything", () => {
+  it("gives a person their projects, conversations, tasks and payments in one zip, and nobody else's", async () => {
+    const ada = await signIn("ada@example.com");
+    const ben = await signIn("ben@example.com");
+    const p = await make(ada, "Shop");
+    await make(ben, "Bens Secret");
+    const id = store.bySession(ada.split("=")[1] ?? "")?.id ?? "";
+    store.topUp(id, 5000, "gift", "Welcome");
+    mkdirSync(join(home(id), "feeds"), { recursive: true });
+    writeFileSync(join(home(id), "feeds", `${p.name}.json`), JSON.stringify([{ id: "t1", mode: "ask", task: "What is on the menu?", status: "answered", text: "Jollof." }]));
+    const zip = await ask("/api/export", { cookie: ada });
+    expect(zip.status).toBe(200);
+    expect(zip.headers["content-disposition"]).toBe('attachment; filename="ladder-ai-everything.zip"');
+    const out = join(dir, "all");
+    writeFileSync(join(dir, "all.zip"), zip.body);
+    execFileSync("unzip", ["-q", join(dir, "all.zip"), "-d", out]);
+    expect(JSON.parse(readFileSync(join(out, "account.json"), "utf8"))).toMatchObject({ email: "ada@example.com", paidBalanceNaira: 50, payments: [{ naira: 50, kind: "topup", note: "Welcome" }] });
+    expect(readFileSync(join(out, "projects", p.name, "index.html"), "utf8")).toContain("<h1>Shop</h1>");
+    expect(readFileSync(join(out, "conversations", `${p.name}.json`), "utf8")).toContain("What is on the menu?");
+    expect(JSON.parse(readFileSync(join(out, "tasks.json"), "utf8"))).toEqual([]);
+    expect(existsSync(join(out, "projects", "bens-secret"))).toBe(false);
+    expect((await ask("/api/export")).status).toBe(401);
+  });
+});
+
+describe("old reports", () => {
+  it("are deleted once they are older than the time they are kept for", () => {
+    let now = Date.UTC(2026, 0, 1);
+    const s = new Sites(":memory:", join(dir, "clock-sites"), () => now);
+    try {
+      (s as unknown as { db: { exec: (sql: string) => void } }).db.exec("INSERT INTO sites (name, account_id, project, version, published_at, updated_at, bytes) VALUES ('old-site', 'a', 'p', 'v', 0, 0, 0)");
+      expect(s.report("old-site", "/", "scam", "first")).toBe(true);
+      now += 300 * 86_400_000;
+      expect(s.report("old-site", "/", "other", "second")).toBe(true);
+      now += 100 * 86_400_000;
+      expect(s.dropOldReports(365)).toBe(1);
+      expect(s.reports(true)).toMatchObject([{ detail: "second" }]);
+    } finally {
+      s.close();
+    }
+  });
+});

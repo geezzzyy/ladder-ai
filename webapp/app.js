@@ -347,6 +347,10 @@
     if (s.me) {
       rows.push(["Free today", naira(s.me.freeKobo), "Renews every day. When it runs out, only the models that cost nothing are used."]);
       rows.push(["Paid for", naira(s.me.balanceKobo), "Used after today's free allowance. It does not run out with time."]);
+      const rf = s.me.refund || {};
+      if (rf.waitingKobo) rows.push(["Asked to be sent back", naira(rf.waitingKobo), "Waiting for the people who run this service. It cannot be spent meanwhile."]);
+      else if (rf.outcome === "refunded") rows.push(["Last refund", naira(rf.sentKobo), "Sent back to the card or account you paid with. It can take a few working days to arrive."]);
+      else if (rf.outcome === "declined") rows.push(["Last refund request", "Not sent", `It was returned to your balance${rf.note ? `: ${rf.note}` : "."}`]);
       if (s.me.topUps) extra = `<h3>Add money</h3><p class="soft">You pay on Paystack's page, by card, transfer or USSD, and come back here.</p><div class="amounts">${s.me.topUps.map((k) => `<button class="btn" data-act="topup" data-k="${k}">${naira(k)}</button>`).join("")}</div>`;
     } else if (st.freeQuota) rows.push(["Free requests left today", `${Math.max(0, st.freeQuota.limit - st.freeQuota.used)} of ${st.freeQuota.limit}`, "Resets at midnight UTC."]);
     if (s.me) { /* The service's own account is not this person's business. */ } else if (!st.keySet) rows.push(["OpenRouter", "Not connected", "Only models that need no account can run. To connect, run “ladder login” on the computer running Ladder AI."]);
@@ -356,7 +360,7 @@
     const row = (m) => `<li data-k="${m.ready ? "ready" : "blocked"}"><span>${esc(label(m.id))}</span><span>${m.free ? "Free" : m.inputUsdPerM === null ? "" : `about ${usd(m.typicalTaskUsd)} a task`}</span><small>${m.ready ? (m.standby ? "Standing by" : "Ready") : esc(WHY[m.blocker] || "not available")}${m.attempts ? ` · worked ${m.passes} of ${m.attempts} times here` : ""}</small></li>`;
     return `<dl class="today">${rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd><small>${esc(r[2])}</small>`).join("")}</dl>
       ${extra}
-      ${s.me ? '<p><button class="btn quiet" data-act="leave">Delete my account…</button></p>' : ""}
+      ${s.me ? `<p class="own">${s.me.topUps && s.me.balanceKobo > 0 && !(s.me.refund || {}).waitingKobo ? '<button class="btn quiet" data-act="refund">Send my unused balance back…</button>' : ""}<a class="btn quiet" href="/api/export" download>Download everything of mine</a><button class="btn quiet" data-act="leave">Delete my account…</button></p>` : ""}
       <p class="soft">Ladder AI starts with the cheapest model and moves to a stronger one only if the result does not work.</p>
       ${st.lineup ? st.lineup.tiers.map((t) => `<h3>${esc(t.name)}</h3><ul class="models">${t.models.map(row).join("")}</ul>`).join("") : ""}`;
   }
@@ -415,6 +419,13 @@
     const link = (url, text) => (/^https:\/\//.test(url || "") ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${text}</a>` : "");
     const both = [link(s.links.terms, "terms of use"), link(s.links.privacy, "privacy policy")].filter(Boolean);
     return both.length ? `<p class="fine">By signing in you agree to the ${both.join(" and the ")}.</p>` : "";
+  }
+
+  function refundHtml() {
+    return `<form id="refund"><p>You have ${naira(s.me.balanceKobo)} paid for and not used. You can ask for it to be sent back to the card or account you paid with.</p>
+      <p class="soft">It is set aside straight away, so it cannot be spent while your request is looked at. The payment company's fee may be taken off. If the request is turned down, the money returns to your balance.</p>
+      ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
+      <button class="btn main" type="submit">Ask for ${naira(s.me.balanceKobo)} back</button></form>`;
   }
 
   function leaveHtml() {
@@ -499,6 +510,12 @@
         s.projects = (await call("GET", "/api/projects")).projects;
         await openProject((s.projects[0] || {}).name || "");
       } catch (err) { s.rmError = err.message; show("This project", projectHtml()); }
+    } else if (e.target.id === "refund") {
+      try {
+        Object.assign(s.me, await call("POST", "/api/refund/ask", { confirm: true }));
+        s.newError = "";
+        show("Models and spending", modelsHtml());
+      } catch (err) { s.newError = err.message; show("Ask for a refund", refundHtml()); }
     } else if (e.target.id === "leave") {
       try {
         await call("POST", "/api/account/delete", { email: $("leave-email").value });
@@ -549,6 +566,7 @@
         catch (err) { s.newError = err.message; }
         drawPublish();
         return;
+      case "refund": s.newError = ""; show("Ask for a refund", refundHtml()); return;
       case "leave": s.newError = ""; show("Delete my account", leaveHtml()); $("leave-email").focus(); return;
       case "other-email": Object.assign(s, { codeFor: "", pairError: "" }); render(); return;
       case "signout": try { await call("POST", "/api/unpair", {}); } catch (err) { /* Signed out here either way. */ } s.paired = false; render(); return;

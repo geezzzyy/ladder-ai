@@ -58,6 +58,8 @@ export interface AccountsOptions {
     domain: string;
     /** Whether search engines may list published sites. */
     indexed: boolean;
+    /** Reports older than this many days are deleted. Left out: a year. */
+    keepReportsDays?: number;
     /** Tells the operator about a report. Left out: reports are only kept, to be read with "ladder reports". */
     tell?: (subject: string, text: string) => Promise<void>;
   };
@@ -186,6 +188,8 @@ export function createLadderServer(opts: ServeOptions): Server {
     return sp ?? opts;
   };
   const sitesOn = accounts?.sites;
+  /** Things to stop when the server stops. */
+  const closing: (() => void)[] = [];
   /** A site's own address. Behind the proxy that is https on the usual port; tried out on one computer, it is this server's port. */
   const siteOrigin = (name: string, req: IncomingMessage): string => `${publicUrl !== undefined ? "https" : "http"}://${name}.${sitesOn?.domain ?? ""}${publicUrl !== undefined ? "" : `:${req.socket.localPort ?? ""}`}`;
   /** What the owner is shown about their site. `current` is the project's version now: publishing again is only offered when it differs. */
@@ -195,6 +199,14 @@ export function createLadderServer(opts: ServeOptions): Server {
   const toldAbout = new Map<string, number>();
   /** People whose download is being put together: one each at a time, since each is read into memory file by file. */
   const downloading = new Set<string>();
+
+  if (sitesOn !== undefined) {
+    const tidy = (): void => { try { sitesOn.store.dropOldReports(sitesOn.keepReportsDays ?? 365); } catch { /* Tried again tomorrow. */ } };
+    tidy();
+    const daily = setInterval(tidy, 86_400_000);
+    daily.unref();
+    closing.push(() => clearInterval(daily));
+  }
 
   /** Sign-in codes asked for from each address in the last hour: one computer must not be able to send mail to thousands. */
   const codeAsks = new Map<string, number[]>();
@@ -353,6 +365,15 @@ export function createLadderServer(opts: ServeOptions): Server {
   const publicResult = (r: SavedResult): object => ({ runId: r.runId, project: r.project, task: r.task, model: r.model, costUsd: r.costUsd, seconds: r.seconds, at: r.at, files: r.files, alteredTests: r.alteredTests, alteredCheckConfig: r.alteredCheckConfig, applied: r.applied, prUrl: r.prUrl ?? null, checkedBy: r.checkedBy ?? "tests", hasPicture: r.picturePath !== undefined, summary: r.summary ?? "", blanks: r.blanks ?? [] });
   const publicProject = (name: string, p: ProjectConfig): object => ({ name, title: p.title ?? name, allowFree: p.allowFree, verify: p.verify.map(checkName), preview: p.verify.includes(OPENS_CHECK), managed: p.managed === true });
 
+  /** What the person is shown about money they asked to have back: a request that is waiting, or what became of the last one. */
+  const refundNews = (id: string): object => {
+    if (accounts === undefined) return {};
+    const waiting = accounts.store.refundAsked(id);
+    if (waiting !== undefined) return { refund: { waitingKobo: waiting.kobo, askedAt: waiting.askedAt } };
+    const last = accounts.store.lastRefund(id);
+    return last !== undefined ? { refund: { outcome: last.outcome, sentKobo: last.sentKobo, note: last.note ?? "" } } : {};
+  };
+
   async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const route = `${req.method ?? "GET"} ${url.pathname}`;
 
@@ -360,7 +381,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       const me = session(req);
       if (accounts === undefined) return send(res, 200, { paired: me !== undefined });
       // What each person has left is shown in naira: it is what they pay in.
-      return send(res, 200, { paired: me !== undefined, accounts: true, ...(accounts.links !== undefined ? { links: accounts.links } : {}), ...(sitesOn !== undefined && me !== undefined ? { sites: sitesOn.domain } : {}), ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd, ...(accounts.payments !== undefined ? { topUps: accounts.payments.amountsKobo } : {}) } : {}) });
+      return send(res, 200, { paired: me !== undefined, accounts: true, ...(accounts.links !== undefined ? { links: accounts.links } : {}), ...(sitesOn !== undefined && me !== undefined ? { sites: sitesOn.domain } : {}), ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd, ...(accounts.payments !== undefined ? { topUps: accounts.payments.amountsKobo } : {}), ...refundNews(me.id) } : {}) });
     }
     if (accounts !== undefined && route === "POST /api/signin/start") {
       const email = cleanEmail((await readJson(req)).email);
@@ -473,6 +494,43 @@ export function createLadderServer(opts: ServeOptions): Server {
         if (said.paid) accounts.store.confirmPayment(ref, said.kobo, said.currency);
       }
       return send(res, 200, { added: accounts.store.payment(ref)?.added === true, kobo: known.kobo, ...accounts.store.allowance(who.id) });
+    }
+
+    if (accounts !== undefined && pay !== undefined && route === "POST /api/refund/ask") {
+      if ((await readJson(req)).confirm !== true || who.account === undefined) return send(res, 400, { error: "Confirm that you want your unused balance back." });
+      // A running task was promised this balance as its budget; taking the balance away under it would make its work free.
+      if ([...jobs.values()].some((j) => j.who.id === who.id)) return send(res, 409, { error: "A task of yours is still running. Wait for it to finish first." });
+      settle(who);
+      const asked = accounts.store.askRefund(who.id);
+      if (asked === undefined) return send(res, 400, { error: accounts.store.refundAsked(who.id) !== undefined ? "You have already asked. It is waiting to be dealt with." : "There is no paid balance to send back." });
+      return send(res, 200, { ...accounts.store.allowance(who.id), ...refundNews(who.id) });
+    }
+
+    if (accounts !== undefined && route === "GET /api/export") {
+      if (who.account === undefined) return send(res, 404, { error: "Not found." });
+      if (downloading.has(who.id)) return send(res, 409, { error: "A download of yours is already being put together. Wait for it to finish." });
+      downloading.add(who.id);
+      try {
+        const text = (path: string, value: unknown): { path: string; read: () => Promise<Buffer> } => ({ path, read: async () => Buffer.from(JSON.stringify(value, null, 2) + "\n", "utf8") });
+        const parts = [
+          text("account.json", { email: who.account.email, createdAt: new Date(who.account.createdAt).toISOString(), paidBalanceNaira: who.account.balanceKobo / 100, payments: accounts.store.entries(who.id, 10_000).map((e) => ({ at: new Date(e.at).toISOString(), naira: e.kobo / 100, kind: e.kind, note: e.note })) }),
+          text("tasks.json", (space.spending?.() ?? []).map((r) => ({ at: r.ts, project: r.project, task: r.task, model: r.model, outcome: r.outcome, seconds: r.seconds, costNaira: Math.ceil(kobo(r.costUsd)) / 100 }))),
+        ];
+        let bytes = 0;
+        for (const [name, p] of Object.entries(space.projects())) {
+          parts.push(text(`conversations/${name}.json`, feeds.turns(name)));
+          // A project whose history cannot be read is left out, and the rest still comes.
+          const files = await currentVersion(p.path).then((v) => filesAt(p.path, v)).catch(() => []);
+          bytes += files.reduce((sum, f) => sum + f.size, 0);
+          for (const f of files) parts.push({ path: `projects/${name}/${f.path}`, read: () => readBlob(p.path, f) });
+        }
+        if (bytes > MAX_DOWNLOAD_BYTES) return send(res, 413, { error: `Your projects come to ${Math.round(bytes / 1048576)} MB together, which is more than can be downloaded at once (${MAX_DOWNLOAD_BYTES / 1048576} MB). Download them one at a time from "This project".` });
+        res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="ladder-ai-everything.zip"', "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        await writeZip(res, parts).then(() => res.end(), () => res.destroy());
+      } finally {
+        downloading.delete(who.id);
+      }
+      return;
     }
 
     if (accounts !== undefined && route === "POST /api/account/delete") {
@@ -762,6 +820,6 @@ export function createLadderServer(opts: ServeOptions): Server {
     res.end(content);
   });
   // Stopping the server stops the task it started; left alone it would go on spending with nothing showing it.
-  server.on("close", () => { for (const job of jobs.values()) job.child?.kill("SIGINT"); });
+  server.on("close", () => { for (const job of jobs.values()) job.child?.kill("SIGINT"); for (const stop of closing) stop(); });
   return server;
 }

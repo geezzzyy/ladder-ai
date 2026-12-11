@@ -17,6 +17,8 @@ export interface Payments {
   start(email: string, kobo: number, reference: string, returnTo: string): Promise<string>;
   /** Asks Paystack what became of a payment. */
   verify(reference: string): Promise<Paid>;
+  /** Sends part or all of a payment back to whoever paid it. Paystack takes a few working days to deliver it. */
+  refund(reference: string, kobo: number): Promise<void>;
   /** True if a notice really came from Paystack: it signs each one with the secret key. */
   signed(raw: Buffer, signature: string | undefined): boolean;
 }
@@ -39,6 +41,10 @@ export function paystack(secretKey: string, base = process.env.LADDER_PAYSTACK_U
     async verify(reference) {
       const data = await ask(`/transaction/verify/${encodeURIComponent(reference)}`);
       return { paid: data.status === "success", kobo: typeof data.amount === "number" ? data.amount : 0, currency: typeof data.currency === "string" ? data.currency : "" };
+    },
+    async refund(reference, kobo) {
+      if (!Number.isInteger(kobo) || kobo <= 0) throw new Error("a refund must be a whole number of kobo, more than zero");
+      await ask("/refund", { method: "POST", body: JSON.stringify({ transaction: reference, amount: kobo, currency: "NGN" }) });
     },
     signed(raw, signature) {
       if (typeof signature !== "string") return false;

@@ -302,6 +302,11 @@ export class Sites {
     return rows.map((r) => ({ id: r.id, site: r.site, at: r.at, page: r.page, reason: r.reason, detail: r.detail, open: r.handled_at === null }));
   }
 
+  /** Deletes reports older than `days`, dealt with or not: what visitors wrote is not kept for ever. Returns how many went. */
+  dropOldReports(days: number): number {
+    return Number(this.db.prepare("DELETE FROM site_reports WHERE at < ?").run(this.now() - days * 86_400_000).changes);
+  }
+
   /** Marks a site's reports as dealt with, whatever was decided. Returns how many there were. */
   settleReports(site: string): number {
     return Number(this.db.prepare("UPDATE site_reports SET handled_at = ? WHERE site = ? AND handled_at IS NULL").run(this.now(), site).changes);

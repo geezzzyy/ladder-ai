@@ -1,4 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Accounts } from "./accounts.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -163,5 +166,64 @@ describe("the domain published sites live under", () => {
     for (const bad of ["app.example.com", "example.com", "sites.app.example.com", "https://x.com", "Example-Sites.com", "localhost", "a..b", "x.com/y"]) expect(hosted({ sitesDomain: bad }), bad).toThrow(/sitesDomain/);
     expect(hosted({ sitesIndexed: "yes" })).toThrow(/sitesIndexed/);
     expect(hosted({ reportsTo: "not an address" })).toThrow(/reportsTo/);
+  });
+});
+
+describe("the operator sending money back", () => {
+  it("refunds through Paystack against the payments made, keeps what it is told to, and can be run again after a failure", async () => {
+    mkdirSync(home, { recursive: true });
+    const people = new Accounts(join(home, "people.db"), { freeDailyKobo: 0, freeDailyTotalKobo: 0 });
+    const asked: { transaction: string; amount: number }[] = [];
+    let failing = true;
+    const bank = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c: Buffer) => { body += c.toString(); });
+      req.on("end", () => {
+        if (req.url !== "/refund" || req.headers.authorization !== "Bearer sk_test_stand-in") { res.writeHead(404); res.end("{}"); return; }
+        const want = JSON.parse(body) as { transaction: string; amount: number };
+        // The second payment is refused the first time round.
+        if (failing && asked.length === 1) { res.writeHead(400, { "Content-Type": "application/json" }); res.end(JSON.stringify({ status: false, message: "Try later" })); return; }
+        asked.push(want);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: true, data: { status: "pending" } }));
+      });
+    });
+    await new Promise<void>((done) => bank.listen(0, "127.0.0.1", done));
+    const run = (...args: string[]): Promise<Record<string, unknown>> => new Promise((done) => {
+      execFile(process.execPath, [join(HERE, "dist", "cli.js"), ...args], { env: { ...process.env, LADDER_HOME: home, PAYSTACK_SECRET_KEY: "sk_test_stand-in", LADDER_PAYSTACK_URL: `http://127.0.0.1:${(bank.address() as AddressInfo).port}` }, encoding: "utf8" }, (_err, stdout) => done(JSON.parse(stdout.trim().split("\n").pop() || "{}") as Record<string, unknown>));
+    });
+    try {
+      const ada = people.signIn("ada@example.com", people.newCode("ada@example.com"))?.account.id ?? "";
+      const pay = (kobo: number): string => { const ref = people.startPayment(ada, kobo); people.confirmPayment(ref, kobo, "NGN"); return ref; };
+      const first = pay(50_000);
+      await new Promise((r) => setTimeout(r, 5));
+      const second = pay(150_000);
+      const id = people.askRefund(ada)?.id ?? 0;
+      expect(await run("refunds", "--json")).toMatchObject({ type: "refunds", refunds: [{ id, email: "ada@example.com", kobo: 200_000 }] });
+      expect(await run("refund", "--json", "99")).toMatchObject({ type: "error" });
+      expect(await run("refund", "--json", String(id), "--less", "5000")).toMatchObject({ type: "error" });
+
+      const stuck = await run("refund", "--json", String(id), "--less", "100");
+      expect(stuck).toMatchObject({ type: "error", message: expect.stringContaining("₦1,500 was sent before that") as string });
+      expect(people.refundAsked(ada)).toMatchObject({ sentKobo: 150_000 });
+      expect(await run("refund", "--json", String(id), "--decline", "no")).toMatchObject({ type: "error" });
+
+      failing = false;
+      expect(await run("refund", "--json", String(id), "--less", "100")).toEqual({ type: "refunded", id, sentKobo: 190_000, keptKobo: 10_000, returnedKobo: 0 });
+      expect(asked).toEqual([{ transaction: second, amount: 150_000, currency: "NGN" }, { transaction: first, amount: 40_000, currency: "NGN" }]);
+      expect(people.allowance(ada).balanceKobo).toBe(0);
+      expect(await run("refunds", "--json")).toEqual({ type: "refunds", refunds: [] });
+
+      // Declining gives it back to spend.
+      pay(50_000);
+      const next = people.askRefund(ada)?.id ?? 0;
+      expect(await run("refund", "--json", String(next), "--decline", "Ask again next month")).toEqual({ type: "refund_declined", id: next, returnedKobo: 50_000 });
+      expect(people.allowance(ada).balanceKobo).toBe(50_000);
+      expect(asked).toHaveLength(2);
+    } finally {
+      people.close();
+      bank.closeAllConnections();
+      bank.close();
+    }
   });
 });

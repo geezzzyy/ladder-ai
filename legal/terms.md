@@ -125,9 +125,12 @@ dollars, turned into naira at the rate we set, plus a margin that pays for
 running the service. The app shows what each task cost. We may change the
 rate and the margin; changes apply to tasks started afterwards.
 
-**Refunds.** You can ask for your unused paid balance back by writing to
-[CONTACT EMAIL] from your account's email address. We will return it to the
-way you paid, less the payment processor's fee, within [14] days. Money
+**Refunds.** You can ask for your unused paid balance back from "Models and
+spending" in the app. The balance is set aside when you ask, so it cannot be
+spent while we look at the request. We will return it to the way you paid,
+less the payment processor's fee, within [14] days; the bank or card company
+may take a few working days more to deliver it. If we turn a request down we
+will say why, and the money returns to your balance. Money
 already spent on tasks is not refunded, except where the law says otherwise
 or the fault was ours.
 

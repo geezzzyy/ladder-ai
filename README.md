@@ -458,8 +458,9 @@ is public at `https://<name>.example-sites.com`.
 - **Reports.** Every published page gets a "Made with Ladder AI · Report
   this page" line at its foot. A hostile page can hide the line with its own
   styles, but the form is always at `/_ladder/report` on every site. Reports
-  are kept, and emailed if `"reportsTo": "you@example.com"` is set (one
-  message an hour for each site at most). Nothing about the person reporting
+  are kept for a year (`"reportsKeepDays"` changes that) and then deleted,
+  and emailed if `"reportsTo": "you@example.com"` is set (one message an
+  hour for each site at most). Nothing about the person reporting
   is stored.
 - **Taking a site down.** Run these as the service's user
   (`sudo -u ladder ladder …`); they work while the service is running:
@@ -492,7 +493,27 @@ is public at `https://<name>.example-sites.com`.
 To try it on one computer, use `"sitesDomain": "sites.localhost"`: browsers
 open `http://<name>.sites.localhost:4477` without any set-up.
 
-There is no refunds screen: a refund is made in Paystack's dashboard. Treat
+- **Money back.** Where payments are on, a person with a paid balance can
+  ask for it back from "Models and spending". The balance is set aside at
+  once, so it cannot be spent while it waits. You decide:
+
+  ```bash
+  ladder refunds                       # who is waiting
+  ladder refund 3                      # send it back through Paystack
+  ladder refund 3 --less 50            # the same, keeping ₦50 for the fee
+  ladder refund 3 --decline "<why>"    # return it to their balance
+  ```
+
+  Paystack returns money only to the payment it came from, so ladder sends it
+  against the person's payments, newest first. Money you added by hand has
+  no payment to go back to and returns to their balance. If Paystack refuses
+  part-way, what went through stays recorded and running the command again
+  sends only the rest. Nothing is ever sent without you typing the command.
+- **A copy of everything.** "Download everything of mine", in the same
+  place, is one zip of the person's projects, conversations, the list of
+  their tasks and what each cost, and their payments.
+
+Treat
 this as a pilot with people you know until it has run on a real server. Check that your model provider's terms let you charge other people
 for access before turning payments on.
 

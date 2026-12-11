@@ -23,6 +23,9 @@ export interface Allowance {
   balanceKobo: number;
 }
 
+/** A request for unused money back. `outcome` is set once the operator has dealt with it. */
+export interface Refund { id: number; accountId: string; email: string; kobo: number; sentKobo: number; askedAt: number; outcome?: "refunded" | "declined"; note?: string }
+
 export interface AccountRules {
   /** What each person may spend a day without paying. */
   freeDailyKobo: number;
@@ -76,6 +79,8 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS free_use (account_id TEXT NOT NULL REFERENCES accounts(id), day TEXT NOT NULL, kobo INTEGER NOT NULL, PRIMARY KEY (account_id, day));
     `);
     // Added after the first version: a file made before it gains the column here.
+    this.db.exec("CREATE TABLE IF NOT EXISTS refunds (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES accounts(id), kobo INTEGER NOT NULL CHECK (kobo > 0), sent_kobo INTEGER NOT NULL DEFAULT 0, asked_at INTEGER NOT NULL, settled_at INTEGER, outcome TEXT, note TEXT NOT NULL DEFAULT '')");
+    if (!(this.db.prepare("PRAGMA table_info(payments)").all() as { name: string }[]).some((c) => c.name === "refunded_kobo")) this.db.exec("ALTER TABLE payments ADD COLUMN refunded_kobo INTEGER NOT NULL DEFAULT 0");
     if (!(this.db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).some((c) => c.name === "deleted_at")) this.db.exec("ALTER TABLE accounts ADD COLUMN deleted_at INTEGER");
   }
 
@@ -273,6 +278,90 @@ export class Accounts {
       this.db.prepare("UPDATE accounts SET email = ?, balance_kobo = 0, deleted_at = ? WHERE id = ?").run(`deleted:${accountId}`, now, accountId);
       return true;
     });
+  }
+
+  /**
+   * A person asks for what they paid and have not used. The whole balance is set aside at once, so it
+   * cannot be spent while the operator decides. One request at a time. Undefined if there is nothing to ask for.
+   */
+  askRefund(accountId: string): Refund | undefined {
+    const now = this.now();
+    return this.atomically(() => {
+      const acct = this.db.prepare("SELECT balance_kobo FROM accounts WHERE id = ? AND deleted_at IS NULL").get(accountId) as { balance_kobo: number } | undefined;
+      if (acct === undefined || acct.balance_kobo <= 0 || this.refundAsked(accountId) !== undefined) return undefined;
+      this.db.prepare("UPDATE accounts SET balance_kobo = 0 WHERE id = ?").run(accountId);
+      this.db.prepare("INSERT INTO entries (account_id, at, kobo, kind, note) VALUES (?, ?, ?, 'refund_asked', 'Set aside while a refund is decided')").run(accountId, now, -acct.balance_kobo);
+      this.db.prepare("INSERT INTO refunds (account_id, kobo, asked_at) VALUES (?, ?, ?)").run(accountId, acct.balance_kobo, now);
+      return this.refundAsked(accountId);
+    });
+  }
+
+  /** The person's request that is still waiting, if they have one. */
+  refundAsked(accountId: string): Refund | undefined {
+    return this.refunds().find((r) => r.accountId === accountId);
+  }
+
+  /** Requests for money back, oldest first: those waiting, or all of them. */
+  refunds(all = false): Refund[] {
+    const rows = this.db.prepare(`SELECT r.id, r.account_id, r.kobo, r.sent_kobo, r.asked_at, r.settled_at, r.outcome, r.note, a.email FROM refunds r JOIN accounts a ON a.id = r.account_id ${all ? "" : "WHERE r.settled_at IS NULL"} ORDER BY r.id`).all() as unknown as { id: number; account_id: string; kobo: number; sent_kobo: number; asked_at: number; settled_at: number | null; outcome: string | null; note: string; email: string }[];
+    return rows.map((r) => ({ id: r.id, accountId: r.account_id, email: r.email, kobo: r.kobo, sentKobo: r.sent_kobo, askedAt: r.asked_at, ...(r.settled_at !== null ? { outcome: r.outcome === "declined" ? "declined" as const : "refunded" as const, note: r.note } : {}) }));
+  }
+
+  /**
+   * Which of the person's payments to send `kobo` back against, newest first. A payment processor
+   * returns money only to the payment it came from, and never more than that payment was.
+   * The parts can add up to less than was asked: money added by hand has no payment to go back to.
+   */
+  refundParts(id: number, kobo: number): { ref: string; kobo: number }[] {
+    const refund = this.refunds().find((r) => r.id === id);
+    if (refund === undefined) return [];
+    const paid = this.db.prepare("SELECT ref, kobo - refunded_kobo AS open FROM payments WHERE account_id = ? AND paid_at IS NOT NULL AND kobo > refunded_kobo ORDER BY paid_at DESC").all(refund.accountId) as { ref: string; open: number }[];
+    const parts: { ref: string; kobo: number }[] = [];
+    let left = Math.min(kobo, refund.kobo - refund.sentKobo);
+    for (const p of paid) {
+      if (left <= 0) break;
+      const part = Math.min(left, p.open);
+      parts.push({ ref: p.ref, kobo: part });
+      left -= part;
+    }
+    return parts;
+  }
+
+  /** Notes that this much was sent back against one payment. Written straight after each one, so a run cut short is picked up where it stopped. */
+  refundSent(id: number, ref: string, kobo: number): void {
+    this.atomically(() => {
+      this.db.prepare("UPDATE payments SET refunded_kobo = refunded_kobo + ? WHERE ref = ?").run(kobo, ref);
+      this.db.prepare("UPDATE refunds SET sent_kobo = sent_kobo + ? WHERE id = ? AND settled_at IS NULL").run(kobo, id);
+    });
+  }
+
+  /**
+   * Closes a request. Whatever was set aside and neither sent back nor kept (`keptKobo`: a processor's
+   * fee, say) returns to the person's balance, so no kobo is ever left unaccounted for.
+   * Declining is closing with nothing kept. Returns what went back to the balance, or undefined if the request is not open.
+   */
+  closeRefund(id: number, keptKobo: number, note: string): number | undefined {
+    const now = this.now();
+    return this.atomically(() => {
+      const r = this.db.prepare("SELECT account_id, kobo, sent_kobo FROM refunds WHERE id = ? AND settled_at IS NULL").get(id) as { account_id: string; kobo: number; sent_kobo: number } | undefined;
+      if (r === undefined) return undefined;
+      const kept = Math.max(0, Math.min(Math.floor(keptKobo), r.kobo - r.sent_kobo));
+      const back = r.kobo - r.sent_kobo - kept;
+      const gone = (this.db.prepare("SELECT deleted_at FROM accounts WHERE id = ?").get(r.account_id) as { deleted_at: number | null } | undefined)?.deleted_at ?? null;
+      if (r.sent_kobo > 0) this.db.prepare("INSERT INTO entries (account_id, at, kobo, kind, note) VALUES (?, ?, 0, 'refunded', ?)").run(r.account_id, now, `${r.sent_kobo} kobo sent back${kept > 0 ? `, ${kept} kobo kept for the payment processor's fee` : ""}`);
+      // An account deleted while it waited has no balance to return to: what is left is given up, as on any deletion.
+      if (back > 0 && gone === null) {
+        this.db.prepare("UPDATE accounts SET balance_kobo = balance_kobo + ? WHERE id = ?").run(back, r.account_id);
+        this.db.prepare("INSERT INTO entries (account_id, at, kobo, kind, note) VALUES (?, ?, ?, 'refund_returned', ?)").run(r.account_id, now, back, r.sent_kobo > 0 ? "Not sent back; returned to the balance" : "Refund declined; returned to the balance");
+      }
+      this.db.prepare("UPDATE refunds SET settled_at = ?, outcome = ?, note = ? WHERE id = ?").run(now, r.sent_kobo > 0 ? "refunded" : "declined", note.slice(0, 300), id);
+      return gone === null ? back : 0;
+    });
+  }
+
+  /** The last request that was closed, so the person can be told what became of it. */
+  lastRefund(accountId: string): Refund | undefined {
+    return this.refunds(true).filter((r) => r.accountId === accountId && r.outcome !== undefined).pop();
   }
 
   /** The person's payments and paid spending, newest first. */
