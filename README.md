@@ -418,6 +418,10 @@ projects, conversations and spending of their own.
   In Paystack's dashboard set the webhook address to
   `https://<your address>/api/paystack/notice`.
 
+- **Terms and privacy.** `"termsUrl"` and `"privacyUrl"` in `hosted` are
+  linked from the sign-in screen. `legal/` holds drafts of both, written to
+  match what the code keeps and sends; they need a lawyer's review and your
+  details before use.
 - **Leaving.** A person can delete their account from "Models and spending"
   by typing their address. Their projects, conversations, pictures, sign-in
   and address are removed for good. The list of their payments stays, with no

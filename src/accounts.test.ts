@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Accounts, cleanEmail, TooSoon } from "./accounts.js";
 
@@ -73,6 +74,20 @@ describe("signing in", () => {
     expect(() => a.newCode("ada@example.com")).toThrow(/tomorrow/);
     clock.now += 86_400_000;
     expect(a.newCode("ada@example.com")).toMatch(/^\d{6}$/);
+  });
+
+  it("forgets an address that asked for a code and never signed in", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ladder-accounts-"));
+    const clock = { now: T0 };
+    const a = new Accounts(join(dir, "people.db"), RULES, () => clock.now);
+    a.newCode("passerby@example.com");
+    clock.now += 86_400_000;
+    a.newCode("ada@example.com");
+    a.close();
+    const db = new DatabaseSync(join(dir, "people.db"));
+    expect((db.prepare("SELECT email FROM codes ORDER BY email").all() as { email: string }[]).map((r) => r.email)).toEqual(["ada@example.com"]);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("ends a session on signing out, and when it is old", () => {

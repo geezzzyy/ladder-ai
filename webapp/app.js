@@ -34,7 +34,7 @@
     return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
   }
 
-  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", hosted: false, me: null, codeFor: "", notice: "" };
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", hosted: false, me: null, codeFor: "", notice: "", links: {} };
   const proj = () => s.projects.find((p) => p.name === s.project) || {};
   const canPicture = () => !!(proj().preview && proj().managed);
 
@@ -101,7 +101,7 @@
   /** Whether this device is signed in and, where people have accounts, what they have left to spend. */
   async function whoAmI() {
     const me = await call("GET", "/api/me");
-    Object.assign(s, { paired: me.paired, hosted: !!me.accounts, me: me.accounts && me.paired ? me : null });
+    Object.assign(s, { paired: me.paired, hosted: !!me.accounts, me: me.accounts && me.paired ? me : null, links: me.links || {} });
   }
 
   /** Paystack sends the person back with the payment's reference in the address. The server checks it with Paystack; this only asks. */
@@ -263,7 +263,7 @@
             <p class="soft">Enter your email address and we will send you a code. There is no password to remember.</p>
             <label class="sr" for="email">Email address</label><input type="email" id="email" autocomplete="email" placeholder="you@example.com" maxlength="254" required>
             ${s.pairError ? `<p class="error" role="alert">${esc(s.pairError)}</p>` : ""}
-            <button class="btn main" type="submit">Send code</button></form></div>`;
+            <button class="btn main" type="submit">Send code</button>${agreeHtml()}</form></div>`;
         const first = $("code") || $("email");
         if (first) first.focus();
         return;
@@ -371,6 +371,13 @@
         <label for="rm-name">Type <b>${esc(name)}</b> to confirm</label><input type="text" id="rm-name" autocomplete="off" required>
         ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
         <button class="btn danger" type="submit">${p.managed ? "Delete project" : "Remove project"}</button></form>`;
+  }
+
+  /** Shown only for https addresses the server gave; anything else is left out, not linked. */
+  function agreeHtml() {
+    const link = (url, text) => (/^https:\/\//.test(url || "") ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${text}</a>` : "");
+    const both = [link(s.links.terms, "terms of use"), link(s.links.privacy, "privacy policy")].filter(Boolean);
+    return both.length ? `<p class="fine">By signing in you agree to the ${both.join(" and the ")}.</p>` : "";
   }
 
   function leaveHtml() {

@@ -104,6 +104,8 @@ export class Accounts {
       const today = had !== undefined && had.day === day(now) ? had.sent_today : 0;
       if (had !== undefined && now - had.sent_at < SECONDS_BETWEEN_CODES * 1000) throw new TooSoon("A code was sent a moment ago. Check your email, or wait a minute and ask again.");
       if (today >= CODES_PER_DAY) throw new TooSoon("Too many codes have been sent to this address today. Try again tomorrow.");
+      // An address that asked for a code and never used it is not an account, and is not kept past the day.
+      this.db.prepare("DELETE FROM codes WHERE day < ? AND email <> ?").run(day(now), email);
       const code = String(randomInt(1_000_000)).padStart(6, "0");
       this.db.prepare("INSERT OR REPLACE INTO codes (email, code_hash, expires_at, tries, sent_at, day, sent_today) VALUES (?, ?, ?, 0, ?, ?, ?)")
         .run(email, hash(`${email}:${code}`), now + CODE_MINUTES * 60_000, now, day(now), today + 1);

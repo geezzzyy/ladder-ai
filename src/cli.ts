@@ -779,6 +779,7 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
       rmSync(join(people, id), { recursive: true, force: true, maxRetries: 3 });
     },
     koboPerUsd: hosted.nairaPerUsd * 100 * hosted.margin,
+    ...(hosted.termsUrl !== undefined || hosted.privacyUrl !== undefined ? { links: { ...(hosted.termsUrl !== undefined ? { terms: hosted.termsUrl } : {}), ...(hosted.privacyUrl !== undefined ? { privacy: hosted.privacyUrl } : {}) } } : {}),
     ...(hosted.payments === "paystack" && payKey !== undefined ? { payments: { ...paystack(payKey), amountsKobo: hosted.topUpNaira.map((n) => n * 100) } } : {}),
     ...(hosted.publicUrl !== undefined ? { publicUrl: hosted.publicUrl } : {}),
   };

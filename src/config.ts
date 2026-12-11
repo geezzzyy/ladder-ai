@@ -132,6 +132,13 @@ function parseHosted(raw: unknown): Hosted {
     if (typeof raw.publicUrl !== "string" || !URL.canParse(raw.publicUrl) || new URL(raw.publicUrl).protocol !== "https:") throw new Error("config.hosted.publicUrl must be an https address, such as https://app.example.com");
     hosted.publicUrl = raw.publicUrl;
   }
+  for (const key of ["termsUrl", "privacyUrl"] as const) {
+    const v = raw[key];
+    if (v === undefined) continue;
+    // Shown as a link on the sign-in screen, so it must be a plain https address and nothing cleverer.
+    if (typeof v !== "string" || !URL.canParse(v) || new URL(v).protocol !== "https:") throw new Error(`config.hosted.${key} must be an https address`);
+    hosted[key] = v;
+  }
   if (raw.mailFrom !== undefined) {
     if (typeof raw.mailFrom !== "string" || !raw.mailFrom.includes("@")) throw new Error('config.hosted.mailFrom must be a sender, such as "Ladder AI <signin@example.com>"');
     hosted.mailFrom = raw.mailFrom;

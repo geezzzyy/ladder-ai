@@ -163,4 +163,7 @@ export interface Hosted {
   payments?: "paystack";
   /** The amounts offered, in naira. */
   topUpNaira: number[];
+  /** Where the terms of use and the privacy policy can be read; shown on the sign-in screen. */
+  termsUrl?: string;
+  privacyUrl?: string;
 }

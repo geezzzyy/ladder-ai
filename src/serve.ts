@@ -45,6 +45,8 @@ export interface AccountsOptions {
   koboPerUsd: number;
   /** The address people reach this at (https://…), when it sits behind a proxy that adds the encryption. */
   publicUrl?: string;
+  /** Where the terms of use and privacy policy can be read (https addresses), for the sign-in screen. */
+  links?: { terms?: string; privacy?: string };
   /** Removes everything in a person's space from this machine, for good. Throws if it could not. */
   erase: (accountId: string) => void;
   /** Set to let people add money: how payments are taken, and the amounts offered, in kobo. */
@@ -336,7 +338,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       const me = session(req);
       if (accounts === undefined) return send(res, 200, { paired: me !== undefined });
       // What each person has left is shown in naira: it is what they pay in.
-      return send(res, 200, { paired: me !== undefined, accounts: true, ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd, ...(accounts.payments !== undefined ? { topUps: accounts.payments.amountsKobo } : {}) } : {}) });
+      return send(res, 200, { paired: me !== undefined, accounts: true, ...(accounts.links !== undefined ? { links: accounts.links } : {}), ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd, ...(accounts.payments !== undefined ? { topUps: accounts.payments.amountsKobo } : {}) } : {}) });
     }
     if (accounts !== undefined && route === "POST /api/signin/start") {
       const email = cleanEmail((await readJson(req)).email);
