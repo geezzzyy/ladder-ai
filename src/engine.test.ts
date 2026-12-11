@@ -268,8 +268,9 @@ describe("runTask", () => {
 
   it("on interrupt, stops the agent, records the attempt and cleans up", async () => {
     const controller = new AbortController();
-    // Once the agent is running, not after a fixed wait: on a slow machine a fixed wait lands in the checks that run before it.
-    const onEvent = (e: RunEvent): void => { if (e.type === "attempt_start") setTimeout(() => { controller.abort(); killAllChildren(); }, 300); };
+    // On the agent's first sign of work, not after a fixed wait: the project's own checks run first (even after
+    // "attempt_start"), and on a slow machine a fixed wait lands in them and fails the run for the wrong reason.
+    const onEvent = (e: RunEvent): void => { if (e.type === "progress" && e.phase === "working") { controller.abort(); killAllChildren(); } };
     const r = await runTask(input(config([["hang"], ["pass"]]), { signal: controller.signal, onEvent }));
     expect(r.interrupted).toBe(true);
     expect(outcomes(r)).toEqual(["interrupted"]);
