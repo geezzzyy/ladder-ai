@@ -268,8 +268,9 @@ describe("runTask", () => {
 
   it("on interrupt, stops the agent, records the attempt and cleans up", async () => {
     const controller = new AbortController();
-    setTimeout(() => { controller.abort(); killAllChildren(); }, 400);
-    const r = await runTask(input(config([["hang"], ["pass"]]), { signal: controller.signal }));
+    // Once the agent is running, not after a fixed wait: on a slow machine a fixed wait lands in the checks that run before it.
+    const onEvent = (e: RunEvent): void => { if (e.type === "attempt_start") setTimeout(() => { controller.abort(); killAllChildren(); }, 300); };
+    const r = await runTask(input(config([["hang"], ["pass"]]), { signal: controller.signal, onEvent }));
     expect(r.interrupted).toBe(true);
     expect(outcomes(r)).toEqual(["interrupted"]);
     expect(readLedger(paths.ledger)).toHaveLength(1);
