@@ -36,6 +36,7 @@ Towards running it for other people (early; Linux only):
 - Accounts (`"hosted"` in the config): people sign in to `ladder serve` with their email address and a code, and each has projects, conversations and spending of their own that nobody else can reach. Each gets a free allowance that renews daily and a paid balance in naira; a task can spend only what its owner has left.
 - People with accounts can add money through Paystack (`"payments": "paystack"`; off by default). A balance grows only when Paystack confirms to the server that the full amount was paid.
 - People with accounts can delete them, and everything they made, from the app.
+- Projects show the name you gave them ("Mama's Kitchen", not `mama-s-kitchen`), and can be renamed (`ladder rename`, or "This project" in the web app) and deleted (`ladder remove --delete-files`). Ladder deletes only projects it created itself; a folder you added is let go of and left untouched.
 
 Fixed:
 

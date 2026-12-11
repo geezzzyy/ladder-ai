@@ -167,6 +167,30 @@ export function purgeDiscarded(paths: Paths, project: string, now: Date): number
   return old.length;
 }
 
+/**
+ * Removes everything ladder kept about a project: its results (kept, waiting and discarded), its conversations
+ * and its baseline. Without this a later project given the same name would inherit the old one's history.
+ * The project's own folder is not this function's business.
+ */
+export function forgetProject(paths: Paths, project: string): void {
+  for (const r of readResults(paths, project)) deleteResult(paths, r);
+  if (existsSync(paths.threads)) {
+    for (const f of readdirSync(paths.threads)) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        if ((JSON.parse(readFileSync(join(paths.threads, f), "utf8")) as { project?: unknown }).project === project) rmSync(join(paths.threads, f), { force: true });
+      } catch {
+        // Not a conversation this code can read, so not one it should delete.
+      }
+    }
+  }
+  const baselines = readBaselines(paths.baselines);
+  if (baselines[project] !== undefined) {
+    delete baselines[project];
+    writeFileSync(paths.baselines, JSON.stringify(baselines, null, 2));
+  }
+}
+
 /** Deletes a result for good. For a result whose content lives on in a newer one, or that has expired. */
 export function deleteResult(paths: Paths, result: SavedResult): void {
   rmSync(result.patchPath, { force: true });

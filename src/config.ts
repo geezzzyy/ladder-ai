@@ -184,6 +184,7 @@ export function parseProjects(raw: unknown): Record<string, ProjectConfig> {
       allowFree: p.allowFree,
       linkNodeModules: p.linkNodeModules === true,
       ...(p.managed === true ? { managed: true } : {}),
+      ...(typeof p.title === "string" && p.title.trim().length > 0 ? { title: p.title.trim().slice(0, 80) } : {}),
     };
   }
   return projects;

@@ -38,6 +38,16 @@ else if (cmd === "ask") {
     say({ type: "answer", text: "home=" + path.basename(home) + " cap=" + process.env.LADDER_TASK_CAP_USD, answered: true, spentUsd: cost });
   };
   if (task.includes("slow")) setTimeout(done, 700); else done();
+} else if (cmd === "rename") {
+  const all = projects(); all[rest[1]].title = rest[2];
+  fs.writeFileSync(file, JSON.stringify(all));
+  say({ type: "renamed", name: rest[1], title: rest[2] });
+} else if (cmd === "remove") {
+  const all = projects(), gone = all[rest[1]];
+  if (rest.includes("--delete-files")) fs.rmSync(gone.path, { recursive: true, force: true });
+  delete all[rest[1]];
+  fs.writeFileSync(file, JSON.stringify(all));
+  say({ type: "removed", name: rest[1], deletedFiles: rest.includes("--delete-files") });
 } else if (cmd === "versions") say({ type: "versions", versions: [] });
 else say({ type: "error", message: "unknown" });
 `;
@@ -178,7 +188,7 @@ describe("one person's work and another's", () => {
 
     // Everything that takes a project, asked for by the wrong person.
     for (const path of ["/api/feed?project=shop", "/api/status?project=shop", "/api/preview?project=shop", "/api/versions?project=shop", "/api/diff?project=shop&run=r1", "/api/picture?project=shop&run=r1", "/api/option?project=shop&id=a&n=1"]) expect([path, (await get(path, eve)).status]).toEqual([path, 404]);
-    for (const [path, body] of [["/api/run", { project: "shop", task: "x", mode: "ask" }], ["/api/apply", { project: "shop", run: "r1" }], ["/api/discard", { project: "shop", run: "r1" }], ["/api/undo", { project: "shop", run: "r1" }], ["/api/back", { project: "shop", version: "abcdef1" }], ["/api/use-picture", { project: "shop", id: "a", n: 1 }]] as const) expect([path, (await post(path, body, eve)).status]).toEqual([path, 404]);
+    for (const [path, body] of [["/api/run", { project: "shop", task: "x", mode: "ask" }], ["/api/apply", { project: "shop", run: "r1" }], ["/api/discard", { project: "shop", run: "r1" }], ["/api/undo", { project: "shop", run: "r1" }], ["/api/back", { project: "shop", version: "abcdef1" }], ["/api/use-picture", { project: "shop", id: "a", n: 1 }], ["/api/rename", { project: "shop", title: "Mine now" }], ["/api/remove", { project: "shop", confirm: "shop" }]] as const) expect([path, (await post(path, body, eve)).status]).toEqual([path, 404]);
 
     expect(await make(eve, "Shop")).toBe("shop");
     await post("/api/run", { project: "shop", task: "ada asks", mode: "ask" }, ada);
@@ -454,5 +464,31 @@ describe("deleting an account", () => {
     expect(((await (await get("/api/projects", ada)).json()) as { projects: unknown[] }).projects).toHaveLength(1);
     eraseFails = false;
     expect((await post("/api/account/delete", { email: "ada@example.com" }, ada)).status).toBe(200);
+  });
+});
+
+describe("renaming and deleting a project", () => {
+  it("shows the name as it was last written", async () => {
+    const ada = await signIn("ada@example.com");
+    await make(ada, "Shop");
+    expect((await post("/api/rename", { project: "shop", title: "  " }, ada)).status).toBe(400);
+    expect(await (await post("/api/rename", { project: "shop", title: "Mama Put Kitchen" }, ada)).json()).toEqual({ title: "Mama Put Kitchen" });
+    expect(await (await get("/api/projects", ada)).json()).toMatchObject({ projects: [{ name: "shop", title: "Mama Put Kitchen" }] });
+  });
+
+  it("deletes only when the name is typed, not while it is being worked on, and takes its conversation with it", async () => {
+    const ada = await signIn("ada@example.com");
+    await make(ada, "Shop");
+    await post("/api/run", { project: "shop", task: "slow", mode: "ask" }, ada);
+    expect((await post("/api/remove", { project: "shop", confirm: "shop" }, ada)).status).toBe(409);
+    await answer(ada, "shop");
+    expect((await post("/api/remove", { project: "shop" }, ada)).status).toBe(400);
+    expect((await post("/api/remove", { project: "shop", confirm: "shap" }, ada)).status).toBe(400);
+    expect(await (await post("/api/remove", { project: "shop", confirm: "shop" }, ada)).json()).toEqual({ removed: true, deletedFiles: true });
+    expect(await (await get("/api/projects", ada)).json()).toEqual({ projects: [] });
+
+    // A new project given the same name starts with a clean page, and room has been made under the limit.
+    await make(ada, "Shop");
+    expect(((await (await get("/api/feed?project=shop", ada)).json()) as { turns: unknown[] }).turns).toEqual([]);
   });
 });

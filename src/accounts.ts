@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
+import type { DatabaseSync } from "node:sqlite";
 
 /**
  * Who may use a ladder that is run for other people, and what each has left to spend.
@@ -59,7 +60,10 @@ export class Accounts {
       closeSync(openSync(file, "a", 0o600));
       chmodSync(file, 0o600);
     }
-    this.db = new DatabaseSync(file);
+    // Loaded here and not at the top: Node prints a warning when its database is first loaded, and only a
+    // ladder run for other people should ever see it.
+    const sqlite = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+    this.db = new sqlite.DatabaseSync(file);
     // Two server processes must never both think they hold the same kobo.
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     this.db.exec(`

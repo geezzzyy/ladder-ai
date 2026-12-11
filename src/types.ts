@@ -43,6 +43,8 @@ export interface ProjectConfig {
    * becomes a save point. Left out: the history is the owner's own business.
    */
   managed?: boolean;
+  /** The name as the person wrote it ("Mama's Kitchen"). The key it is filed under is a plainer form that never changes. */
+  title?: string;
 }
 
 export interface EndpointModel {

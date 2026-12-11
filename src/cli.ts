@@ -14,7 +14,7 @@ import { inside } from "./seal.js";
 import { detectChecks } from "./detect.js";
 import { endpointModels } from "./endpoints.js";
 import { availableModels, buildLineup, nothingReadyMessage, type Lineup } from "./lineup.js";
-import { askQuestion, BaselineError, listResults, markApplied, pathsUnder, purgeDiscarded, restoreResult, setAsideResult, updateResult, insideRepoProblem, pruneWorkspaces, recordBaseline, runTask, type Paths, type RunEvent, type SavedResult } from "./engine.js";
+import { askQuestion, BaselineError, forgetProject, listResults, markApplied, pathsUnder, purgeDiscarded, restoreResult, setAsideResult, updateResult, insideRepoProblem, pruneWorkspaces, recordBaseline, runTask, type Paths, type RunEvent, type SavedResult } from "./engine.js";
 import { appendAttempt, freeOpenRouterRequestsToday, readLedger, spentToday, statsFor } from "./ledger.js";
 import { loginWithOpenRouter, saveKey } from "./login.js";
 import { openPullRequest } from "./pr.js";
@@ -67,7 +67,9 @@ const HELP = `ladder — try coding tasks on the cheapest model first; move up o
   ladder add <path> [--name <n>] [--allow-free]    register a project (detects its checks)
                                                    --init: the folder is not in git yet; let ladder look after its history
   ladder allow-free <project> [--off]              let free models see this project's code, or stop them
-  ladder remove <project>                          unregister a project
+  ladder remove <project> [--delete-files]         stop using a project with ladder; --delete-files also deletes
+                                                   a project that ladder created
+  ladder rename <project> "<new name>"             change the name a project is shown under
   ladder list                                      registered projects
   ladder doctor <project>                          confirm a project's checks pass on a clean copy
   ladder models [<project>]                        each model: free or its price, ready or why not; what is left today
@@ -565,7 +567,7 @@ async function cmdNew(args: string[], json: boolean): Promise<void> {
   if (title.length === 0) throw new Error('usage: ladder new "<name>" [--allow-free]');
   const projects = loadProjects(PATHS.projects);
   const made = await createProject(title, projectsFolder(), (n) => projects[n] !== undefined);
-  saveProjects(PATHS.projects, { ...loadProjects(PATHS.projects), [made.name]: { path: made.path, verify: [OPENS_CHECK], allowFree, managed: true } });
+  saveProjects(PATHS.projects, { ...loadProjects(PATHS.projects), [made.name]: { path: made.path, verify: [OPENS_CHECK], allowFree, managed: true, title: title.replace(/\s+/g, " ") } });
   if (json) { emitJson({ type: "created", name: made.name, allowFree }); return; }
   out(`Created "${made.name}" in ${made.path}`);
   out(`Next: ladder run ${made.name} "Describe what you want to build"`);
@@ -593,13 +595,37 @@ async function cmdAdd(args: string[], json: boolean): Promise<void> {
   out(`Next: ladder doctor ${name}`);
 }
 
-function cmdRemove(args: string[]): void {
-  if (args[0] === undefined) throw new Error("usage: ladder remove <project>");
+function cmdRemove(args: string[], json: boolean): void {
+  const deleteFiles = bool(args, "--delete-files");
+  if (args[0] === undefined) throw new Error("usage: ladder remove <project> [--delete-files]");
   const projects = loadProjects(PATHS.projects);
-  const [name] = findProject(projects, args[0]);
+  const [name, project] = findProject(projects, args[0]);
+  if (reservedByOthers(PATHS.run) > 0) throw new Error("a task is running. Wait for it to finish, then remove the project.");
+  if (deleteFiles) {
+    // Only a folder ladder itself made, in the place it makes them: never a folder someone pointed it at.
+    const parent = existsSync(projectsFolder()) ? realpathSync(projectsFolder()) : projectsFolder();
+    const path = existsSync(project.path) ? realpathSync(project.path) : project.path;
+    if (project.managed !== true || path === parent || !inside(parent, path)) throw new Error(`ladder did not create ${project.path}, so it will not delete it. Leave out --delete-files to stop using it with ladder; the folder stays as it is.`);
+    rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+    forgetProject(PATHS, name);
+    rmSync(join(PICTURES, name), { recursive: true, force: true });
+  }
   delete projects[name];
   saveProjects(PATHS.projects, projects);
-  out(`Unregistered "${name}". The project itself was not touched.`);
+  if (json) { emitJson({ type: "removed", name, deletedFiles: deleteFiles }); return; }
+  out(deleteFiles ? `Deleted "${name}" and its files.` : `Unregistered "${name}". The project itself was not touched.`);
+}
+
+function cmdRename(args: string[], json: boolean): void {
+  const title = args.slice(1).join(" ").trim().replace(/\s+/g, " ");
+  if (args[0] === undefined || title.length === 0) throw new Error('usage: ladder rename <project> "<new name>"');
+  if (title.length > 80) throw new Error("that name is too long; use up to 80 characters");
+  const projects = loadProjects(PATHS.projects);
+  const [name, project] = findProject(projects, args[0]);
+  // Only what is shown changes. The name it is filed under stays, so its conversation, results and versions stay with it.
+  saveProjects(PATHS.projects, { ...projects, [name]: { ...project, title } });
+  if (json) { emitJson({ type: "renamed", name, title }); return; }
+  out(`"${name}" is now shown as "${title}".`);
 }
 
 function cmdList(): void {
@@ -842,7 +868,8 @@ async function main(): Promise<boolean> {
       case "new": await cmdNew(rest, json); return json;
       case "add": await cmdAdd(rest, json); return json;
       case "allow-free": cmdAllowFree(rest, json); return json;
-      case "remove": cmdRemove(rest); return json;
+      case "remove": cmdRemove(rest, json); return json;
+      case "rename": cmdRename(rest, json); return json;
       case "list": cmdList(); return json;
       case "apply": await cmdApply(rest, json); return json;
       case "discard": cmdDiscard(rest, json); return json;

@@ -187,5 +187,6 @@ dl.today small { grid-column: 1 / -1; color: var(--soft); font-size: 13px; }
 
 .amounts { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
 .amounts .btn { flex: 1 1 96px; min-height: 44px; }
-.btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
-#leave { display: grid; gap: 12px; }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: var(--bg); }
+#leave, #rename, #remove { display: grid; gap: 12px; }
+#remove { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--line); }

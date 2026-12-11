@@ -140,8 +140,9 @@
     return `<div class="nav"><div class="top"><span class="mark">${icon("ladder")}</span>Ladder AI</div>
       <button class="row" data-act="new">${icon("plus")}<span>New project</span></button>
       ${s.projects.length ? "<h2>Projects</h2>" : ""}
-      ${s.projects.map((p) => `<button class="row" data-act="open" data-p="${esc(p.name)}" aria-current="${p.name === s.project}"><span>${esc(p.name)}</span></button>`).join("")}
+      ${s.projects.map((p) => `<button class="row" data-act="open" data-p="${esc(p.name)}" aria-current="${p.name === s.project}"><span>${esc(p.title || p.name)}</span></button>`).join("")}
       <div class="foot">
+        ${s.project ? '<button class="row" data-act="project"><span>This project<small>Rename or remove it</small></span></button>' : ""}
         <button class="row" data-act="models"><span>Models and spending<small>${s.me ? `${naira(s.me.freeKobo + s.me.balanceKobo)} left to use` : l ? `${l.ready} of ${l.total} models ready` : "Checking…"}</small></span></button>
         <button class="row" data-act="signout"><span>${s.me ? `Sign out<small>${esc(s.me.email)}</small>` : "Sign out of this device"}</span></button>
       </div></div>`;
@@ -292,7 +293,7 @@
     el.dataset.look = look ? "yes" : "no";
     el.dataset.side = look ? s.side : "chat";
     redraw("rail", navHtml());
-    $("title").textContent = s.project || "Ladder AI";
+    $("title").textContent = proj().title || s.project || "Ladder AI";
     redraw("sides-a", look ? sides() : "");
     redraw("sides-b", sides());
 
@@ -360,6 +361,18 @@
       ${st.lineup ? st.lineup.tiers.map((t) => `<h3>${esc(t.name)}</h3><ul class="models">${t.models.map(row).join("")}</ul>`).join("") : ""}`;
   }
 
+  function projectHtml() {
+    const p = proj();
+    const name = p.title || p.name;
+    return `<form id="rename"><label for="rn-title">Name</label><input type="text" id="rn-title" maxlength="80" required autocomplete="off" value="${esc(name)}">
+        <button class="btn main" type="submit">Save name</button></form>
+      <form id="remove"><h3>${p.managed ? "Delete this project" : "Remove this project"}</h3>
+        <p>${p.managed ? "This deletes the project, its files, its versions and its conversation, for good. It cannot be undone." : "This removes the project from Ladder AI. The folder on the computer and everything in it are left as they are."}</p>
+        <label for="rm-name">Type <b>${esc(name)}</b> to confirm</label><input type="text" id="rm-name" autocomplete="off" required>
+        ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
+        <button class="btn danger" type="submit">${p.managed ? "Delete project" : "Remove project"}</button></form>`;
+  }
+
   function leaveHtml() {
     return `<form id="leave"><p>This deletes your projects, your conversations and pictures, and your account, from this service, for good. It cannot be undone.</p>
       ${s.me.balanceKobo > 0 ? `<p class="error">You have ${naira(s.me.balanceKobo)} paid for and not used. Deleting your account gives it up.</p>` : ""}
@@ -421,6 +434,20 @@
     } else if (e.target.id === "signin-code") {
       try { await call("POST", "/api/signin/finish", { email: s.codeFor, code: $("code").value }); Object.assign(s, { pairError: "", codeFor: "" }); await start(); }
       catch (err) { s.pairError = err.message; render(); }
+    } else if (e.target.id === "rename") {
+      try {
+        const done = await call("POST", "/api/rename", { project: s.project, title: $("rn-title").value });
+        proj().title = done.title;
+        if (dlg.open) dlg.close();
+        render();
+      } catch (err) { s.newError = err.message; show("This project", projectHtml()); }
+    } else if (e.target.id === "remove") {
+      try {
+        await call("POST", "/api/remove", { project: s.project, confirm: $("rm-name").value.trim() });
+        if (dlg.open) dlg.close();
+        s.projects = (await call("GET", "/api/projects")).projects;
+        await openProject((s.projects[0] || {}).name || "");
+      } catch (err) { s.newError = err.message; show("This project", projectHtml()); }
     } else if (e.target.id === "leave") {
       try {
         await call("POST", "/api/account/delete", { email: $("leave-email").value });
@@ -464,6 +491,7 @@
         try { window.location.assign((await call("POST", "/api/topup", { kobo: Number(d.k) })).url); }
         catch (err) { b.disabled = false; if (dlg.open) dlg.close(); fail(err); }
         return;
+      case "project": s.newError = ""; show("This project", projectHtml()); return;
       case "leave": s.newError = ""; show("Delete my account", leaveHtml()); $("leave-email").focus(); return;
       case "other-email": Object.assign(s, { codeFor: "", pairError: "" }); render(); return;
       case "signout": try { await call("POST", "/api/unpair", {}); } catch (err) { /* Signed out here either way. */ } s.paired = false; render(); return;

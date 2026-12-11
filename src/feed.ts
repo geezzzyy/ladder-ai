@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -113,6 +113,12 @@ export class Feeds {
     }
     this.open.set(project, turns);
     return turns;
+  }
+
+  /** Drops a project's conversation for good, for when the project itself is deleted. */
+  forget(project: string): void {
+    this.open.delete(project);
+    if (this.dir !== undefined) rmSync(join(this.dir, `${project}.json`), { force: true });
   }
 
   add(project: string, turn: FeedTurn): void {

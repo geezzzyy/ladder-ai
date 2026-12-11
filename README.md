@@ -378,7 +378,8 @@ projects, conversations and spending of their own.
   cost, at `nairaPerUsd`, times `margin`. `freeDailyTotalNaira` caps what
   everyone's free use together may cost you in a day. Money is kept in whole
   kobo, and every change to a balance is a dated line saying why.
-- **One task each at a time**, and up to twelve projects each.
+- **One task each at a time**, and up to twelve projects each. A project
+  can be renamed or deleted from the menu ("This project").
 - **Encryption.** Ladder listens on this computer only; put a proxy that
   does https in front of it (Caddy does this in two lines) and name the
   address in `publicUrl`.

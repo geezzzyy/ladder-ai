@@ -327,7 +327,7 @@ export function createLadderServer(opts: ServeOptions): Server {
 
   /** A saved result with the machine's folder layout left out: the browser has no use for it. */
   const publicResult = (r: SavedResult): object => ({ runId: r.runId, project: r.project, task: r.task, model: r.model, costUsd: r.costUsd, seconds: r.seconds, at: r.at, files: r.files, alteredTests: r.alteredTests, alteredCheckConfig: r.alteredCheckConfig, applied: r.applied, prUrl: r.prUrl ?? null, checkedBy: r.checkedBy ?? "tests", hasPicture: r.picturePath !== undefined, summary: r.summary ?? "", blanks: r.blanks ?? [] });
-  const publicProject = (name: string, p: ProjectConfig): object => ({ name, allowFree: p.allowFree, verify: p.verify.map(checkName), preview: p.verify.includes(OPENS_CHECK), managed: p.managed === true });
+  const publicProject = (name: string, p: ProjectConfig): object => ({ name, title: p.title ?? name, allowFree: p.allowFree, verify: p.verify.map(checkName), preview: p.verify.includes(OPENS_CHECK), managed: p.managed === true });
 
   async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const route = `${req.method ?? "GET"} ${url.pathname}`;
@@ -563,6 +563,22 @@ export function createLadderServer(opts: ServeOptions): Server {
       if (running() < limit) begin(job);
       else { waiting.push(job); placeInLine(); }
       return send(res, 200, { id: turn.id });
+    }
+
+    if (route === "POST /api/rename") {
+      const title = typeof body.title === "string" ? body.title.trim() : "";
+      if (title.length === 0 || title.length > 80 || title.startsWith("-")) return send(res, 400, { error: "Give the project a name (up to 80 characters)." });
+      return send(res, 200, { title: (await cliJson(space, ["rename", "--json", found[0], title])).title });
+    }
+    if (route === "POST /api/remove") {
+      // The name typed out, so a project cannot be lost to a slip of the thumb.
+      if (typeof body.confirm !== "string" || body.confirm.length === 0 || (body.confirm !== found[0] && body.confirm !== found[1].title)) return send(res, 400, { error: "Type the project's name exactly to remove it." });
+      if (jobs.has(keyOf(found[0]))) return send(res, 409, { error: "This project is being worked on. Stop it first." });
+      // A project ladder made is deleted, files and all. A folder that was only pointed at is let go of and left as it is.
+      const gone = await cliJson(space, ["remove", "--json", found[0], ...(found[1].managed === true ? ["--delete-files"] : [])]);
+      if (gone.deletedFiles === true) feeds.forget(found[0]);
+      for (const [t, p] of previews) if (p.owner === who.id && p.project === found[0]) previews.delete(t);
+      return send(res, 200, { removed: true, deletedFiles: gone.deletedFiles === true });
     }
 
     if (route === "POST /api/use-picture") {
