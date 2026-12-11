@@ -1,0 +1,59 @@
+name: Release
+
+# Pushing a tag like v0.6.0 builds both packages and attaches them to a GitHub release, which is
+# installable as it is. Each registry is published to only if its token has been added as a
+# repository secret (NPM_TOKEN, OVSX_TOKEN, VSCE_TOKEN), so this works before those accounts exist.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - name: The tag must be the version in both package files
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          for f in package.json extension/package.json; do
+            have="$(node -p "require('./$f').version")"
+            [ "$have" = "$want" ] || { echo "$f says $have but the tag says $want" >&2; exit 1; }
+          done
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: npm pack
+      - name: The editor extension
+        working-directory: extension
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm vscode:prepublish
+          pnpm test
+          pnpm package
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" ladder-ai-*.tgz extension/ladder.vsix --title "Ladder AI ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md. Install the command line with: npm install -g https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/ladder-ai-${GITHUB_REF_NAME#v}.tgz"
+      - name: npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: if [ -n "$NODE_AUTH_TOKEN" ]; then npm publish ladder-ai-*.tgz --access public; else echo "No NPM_TOKEN secret: not published to npm."; fi
+      - name: Open VSX
+        env:
+          OVSX_TOKEN: ${{ secrets.OVSX_TOKEN }}
+        run: if [ -n "$OVSX_TOKEN" ]; then npx --yes ovsx publish extension/ladder.vsix -p "$OVSX_TOKEN"; else echo "No OVSX_TOKEN secret: not published to Open VSX."; fi
+      - name: VS Code Marketplace
+        env:
+          VSCE_TOKEN: ${{ secrets.VSCE_TOKEN }}
+        run: if [ -n "$VSCE_TOKEN" ]; then npx --yes @vscode/vsce publish --packagePath extension/ladder.vsix -p "$VSCE_TOKEN"; else echo "No VSCE_TOKEN secret: not published to the VS Code Marketplace."; fi

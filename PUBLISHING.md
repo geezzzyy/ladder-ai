@@ -1,15 +1,37 @@
 # Publishing ladder
 
-Steps for whoever holds the publisher accounts. Nothing here has been done yet.
+Steps for whoever holds the publisher accounts.
+
+## The short way
+
+Pushing a version tag does everything (`.github/workflows/release.yml`):
+
+```bash
+git tag v0.6.0 && git push origin v0.6.0
+```
+
+It builds both packages and attaches them to a GitHub release, which people
+can install from straight away:
+
+```bash
+npm install -g https://github.com/geezzzyy/ladder-ai/releases/download/v0.6.0/ladder-ai-0.6.0.tgz
+```
+
+It also publishes to each registry whose token is saved as a repository
+secret (Settings → Secrets and variables → Actions): `NPM_TOKEN`,
+`OVSX_TOKEN`, `VSCE_TOKEN`. A registry with no token is skipped, so the
+first release can go out before those accounts exist. How to get each token
+is below.
+
+State at 0.6.0: both packages build, and the npm package was installed into
+an empty folder and run. Nothing has been published anywhere yet.
 
 ## Before the first release
 
-1. **Decide whether the repository goes public.** Marketplace listings link to
-   the source, and "open source" means people can read it. Until then keep
-   `--allow-missing-repository` in the extension's `package` script. Once it
-   is public, add `"repository"` to both `package.json` files and drop that flag.
-2. **Read the git history for anything private** before making it public: a
-   public repository exposes every past commit, not only the current files.
+1. **The repository is public** (github.com/geezzzyy/ladder-ai), and both
+   `package.json` files name it.
+2. **Nothing private is in its history**: it was started as a fresh
+   repository for that reason. Keep it so.
 3. **The name is "Ladder AI"** (chosen 2026-12-10): `ladder-ai` on npm and
    as the extension name. The command people type is still `ladder`.
 4. **Check the name "Ladder" for trademark conflicts** in the markets you care about.

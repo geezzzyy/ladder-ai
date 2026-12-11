@@ -1,6 +1,6 @@
 {
   "name": "ladder-ai",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Routes coding tasks across free and cheap open models: cheapest first, verified by tests, escalating only on failure.",
   "type": "module",
   "bin": {
