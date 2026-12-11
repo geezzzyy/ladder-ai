@@ -37,15 +37,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - name: Job limits
+      - name: Seal and job limits, as the service's user
         if: runner.os == 'Linux'
         # The limits need a control group ladder may manage, which the runner does not hand out; a privileged
-        # container has one. Kept after the build so the container, running as root, creates no files the build needs.
-        run: >
-          docker run --rm --privileged --cgroupns=private --shm-size=1g -e LADDER_REQUIRE_LIMITS=1
-          -v "$PWD":/w -w /w node:22-bookworm-slim sh -c
-          "apt-get update -qq && apt-get install -y -qq bubblewrap >/dev/null &&
-          node_modules/.bin/vitest run src/limits.test.ts src/seal.test.ts --testTimeout=60000"
+        # container has one, and inside it the tests run as an ordinary user, as on a real server.
+        # Kept after the build so the container creates no files the build needs.
+        run: docker run --rm --privileged --cgroupns=private --shm-size=1g -v "$PWD":/w -w /w node:22-bookworm-slim sh scripts/test-as-service-user.sh
       - name: Extension
         working-directory: extension
         run: |

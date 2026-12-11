@@ -45,6 +45,9 @@ const reach = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4
 })();
 `;
 
+// Set where the seal must work, so a broken set-up cannot pass by skipping every test below.
+it.runIf(process.env.LADDER_REQUIRE_SEAL === "1")("the seal can be made here", () => { expect(sealAvailable()).toBe(true); });
+
 describe.skipIf(!sealAvailable())("a sealed agent", () => {
   // The relay runs as a built file. Tests run from source, so build it first if nobody has.
   beforeAll(() => { if (!existsSync(join(__dirname, "..", "dist", "relay.js"))) execFileSync("npx", ["tsc", "-p", "tsconfig.build.json"], { cwd: join(__dirname, "..") }); }, 120_000);

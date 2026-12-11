@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up Ladder AI's accounts and projects
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ladder-backup

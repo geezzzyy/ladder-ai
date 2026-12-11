@@ -1,0 +1,26 @@
+[Unit]
+Description=Ladder AI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ladder
+Group=ladder
+WorkingDirectory=/home/ladder
+Environment=HOME=/home/ladder NODE_ENV=production
+ExecStart=/usr/bin/node /opt/ladder/dist/cli.js serve --jobs 2
+Restart=on-failure
+RestartSec=5
+# Hands ladder a control group of its own, which is what lets it cap each job's memory, processor and processes.
+Delegate=yes
+# A ceiling for the whole service, jobs included, so the machine itself always has room to answer ssh.
+MemoryMax=85%
+TasksMax=4096
+# Stopping the service stops every job it started.
+KillMode=control-group
+TimeoutStopSec=30
+# Not NoNewPrivileges, ProtectSystem and the like: they stop bubblewrap making the boxes jobs run in.
+# Each job is confined by its own box instead (see "Running it for other people" in the README).
+
+[Install]
+WantedBy=multi-user.target

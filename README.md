@@ -343,6 +343,30 @@ does not start. `"limits": "off"` removes them, and has to be written out.
 `ladder serve --jobs 3` lets three projects be worked on at once; others wait
 in line. Allow `memoryMb` for each job at once, plus about 1 GB for the system.
 
+### Setting up a server
+
+`deploy/` turns a fresh **Debian 12** server into a running service in one
+command (other systems are refused, not guessed at; Ubuntu 24.04 in
+particular stops ordinary users from making the boxes jobs run in):
+
+```bash
+git clone https://github.com/geezzzyy/ladder-ai.git && cd ladder-ai
+sudo sh deploy/setup.sh app.example.com "Ladder AI <signin@example.com>"
+```
+
+It creates an unprivileged `ladder` user, installs what is needed, puts
+ladder in `/opt/ladder` (owned by root, so the service cannot change its own
+program), writes the systemd service, sets up https through Caddy, opens the
+firewall for ssh and the web only, and backs up accounts and projects every
+night to `/var/backups/ladder`, kept for 14 days. It puts no keys on the
+machine: it ends by telling you where yours go. Run it again at any time; it
+keeps an existing config and never touches people's work.
+`sudo sh /opt/ladder/deploy/update.sh` takes a backup and moves to the
+newest version.
+
+The backups are on the same machine. To survive losing the machine, write an
+rsync destination (`user@host:folder`) into `/etc/ladder-backup-target`.
+
 ### Accounts
 
 Add `"hosted"` to the config and `ladder serve` stops using a pairing code:
