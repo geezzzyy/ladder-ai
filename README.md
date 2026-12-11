@@ -413,8 +413,8 @@ projects, conversations and spending of their own.
 
 - **Adding money.** Off unless `"payments": "paystack"` is in `hosted`, with
   `PAYSTACK_SECRET_KEY` in `~/.ladder/.env` (a key starting `sk_test_` moves
-  no real money). People choose one of `topUpNaira` (default 500, 1500 and
-  5000) and pay on Paystack's own page, so no card details come near ladder.
+  no real money). People choose one of `topUpNaira` (default ₦500, and
+  what $2, $10 and $20 come to at `nairaPerUsd`) and pay on Paystack's own page, so no card details come near ladder.
   A balance grows only when Paystack itself tells this server that a payment
   this server started was paid in full, in naira: by a signed notice, or when
   ladder asks on the person's return. The same payment is never added twice.
@@ -493,6 +493,19 @@ is public at `https://<name>.example-sites.com`.
 To try it on one computer, use `"sitesDomain": "sites.localhost"`: browsers
 open `http://<name>.sites.localhost:4477` without any set-up.
 
+- **Other countries.** `"chargeUsd": true` in `hosted` asks each new person
+  where they are. In Nigeria they pay in naira as before. Everywhere else
+  they are charged in US dollars (`topUpUsd`, default 2, 10 and 20) and see
+  roughly what each price is in their own currency, at a rate fetched once a
+  day from open.er-api.com and kept in `~/.ladder/rates.json`. Those rates
+  are for showing only: what people pay is the dollar price, and the naira
+  price is yours to set with `nairaPerUsd`. Dollar balances are counted in
+  hundredths of a cent, so a task costing a fraction of a cent is charged
+  exactly. The free allowance is the same value in both, and one daily total
+  covers everyone. A person can change country, but not currency while they
+  hold a paid balance: it is never converted. **Dollars must be enabled for
+  your business at Paystack** (it needs a dollar domiciliary account), and
+  people paying need a card that works for international payments.
 - **Money back.** Where payments are on, a person with a paid balance can
   ask for it back from "Models and spending". The balance is set aside at
   once, so it cannot be spent while it waits. You decide:

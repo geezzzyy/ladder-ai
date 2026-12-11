@@ -26,6 +26,7 @@ and there is no advertising or tracking.
 | Sites you publish: a copy of the project's files, the name you chose, and when you published | To show the site to visitors | Until you unpublish it, or delete the project or your account. If we took the site down, the record of that, with the name, is kept |
 | Reports about published sites: the page, the reason chosen and anything the person wrote | To find and remove harmful sites | [1 year] |
 | The internet address (IP) a report was sent from | To stop one computer sending reports without end | Up to one hour, in memory only; never written down |
+| The country you tell us you are in | To charge you in the right currency and show prices in your own | Until you delete your account |
 | The internet address (IP) you asked for a sign-in code from | To stop one computer asking for codes without end | Up to one hour, in memory only; never written down |
 
 **What you publish is public.** Anyone with the address can see a published

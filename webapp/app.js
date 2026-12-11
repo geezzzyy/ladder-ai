@@ -17,7 +17,21 @@
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
-  const naira = (kobo) => "₦" + (Math.ceil(kobo) / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 });
+  const local = (amount, code) => {
+    try { return new Intl.NumberFormat(undefined, { style: "currency", currency: code, maximumFractionDigits: amount < 10 ? 2 : 0 }).format(amount); }
+    catch (e) { return `${Math.round(amount)} ${code}`; }
+  };
+  /**
+   * An amount in the units the person is charged in: kobo in Nigeria, hundredths of a cent elsewhere.
+   * Someone charged in dollars also sees roughly what that is in their own money; it is the dollars they pay.
+   */
+  const naira = (kobo, short) => {
+    const me = s.me || {};
+    if (me.currency !== "USD") return "₦" + (Math.ceil(kobo) / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 });
+    const usd = kobo / me.unitsPerMajor;
+    const text = "$" + (usd > 0 && usd < 0.1 ? usd.toFixed(3) : usd.toFixed(2));
+    return me.show && usd > 0 && !short ? `${text} (about ${local(usd * me.show.perMajor, me.show.code)})` : text;
+  };
   /** What something cost. Where people have accounts they are charged in naira, so that is what they are shown. */
   const usd = (v) => (v === 0 ? "free" : s.me ? naira(v * s.me.koboPerUsd) : "$" + v.toFixed(v < 0.1 ? 3 : 2));
   const duration = (sec) => (sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`);
@@ -34,7 +48,7 @@
     return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
   }
 
-  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, sites: "", site: undefined, canPublish: false };
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, places: null, sites: "", site: undefined, canPublish: false };
   const proj = () => s.projects.find((p) => p.name === s.project) || {};
   const canPicture = () => !!(proj().preview && proj().managed);
 
@@ -119,6 +133,7 @@
   async function start() {
     try {
       await whoAmI();
+      if (s.paired && s.me && s.me.country === null) { s.places = (await call("GET", "/api/places")).places; render(); return; }
       if (s.paired) await backFromPaying();
       if (s.paired) {
         s.projects = (await call("GET", "/api/projects")).projects;
@@ -143,7 +158,7 @@
       ${s.projects.map((p) => `<button class="row" data-act="open" data-p="${esc(p.name)}" aria-current="${p.name === s.project}"><span>${esc(p.title || p.name)}</span></button>`).join("")}
       <div class="foot">
         ${s.project ? '<button class="row" data-act="project"><span>This project<small>' + (s.sites ? "Publish, download, rename or remove it" : "Download, rename or remove it") + "</small></span></button>" : ""}
-        <button class="row" data-act="models"><span>Models and spending<small>${s.me ? `${naira(s.me.freeKobo + s.me.balanceKobo)} left to use` : l ? `${l.ready} of ${l.total} models ready` : "Checking…"}</small></span></button>
+        <button class="row" data-act="models"><span>Models and spending<small>${s.me ? `${naira(s.me.freeKobo + s.me.balanceKobo, true)} left to use` : l ? `${l.ready} of ${l.total} models ready` : "Checking…"}</small></span></button>
         <button class="row" data-act="signout"><span>${s.me ? `Sign out<small>${esc(s.me.email)}</small>` : "Sign out of this device"}</span></button>
       </div></div>`;
   }
@@ -275,6 +290,12 @@
         <button class="btn main" type="submit">Connect</button></form></div>`;
       return;
     }
+    if (s.me && s.me.country === null && s.places) {
+      shell = false;
+      drawn.clear();
+      app.innerHTML = `<div class="pair">${placeForm()}</div>`;
+      return;
+    }
     if (!shell) {
       app.innerHTML = `<div class="app" id="shell"><aside class="rail" id="rail"></aside>
         <section class="chat"><header class="head"><button class="icon narrow" data-act="projects" aria-label="Projects and settings">${icon("menu")}</button><h1 id="title"></h1><span id="sides-a"></span></header>
@@ -351,7 +372,7 @@
       if (rf.waitingKobo) rows.push(["Asked to be sent back", naira(rf.waitingKobo), "Waiting for the people who run this service. It cannot be spent meanwhile."]);
       else if (rf.outcome === "refunded") rows.push(["Last refund", naira(rf.sentKobo), "Sent back to the card or account you paid with. It can take a few working days to arrive."]);
       else if (rf.outcome === "declined") rows.push(["Last refund request", "Not sent", `It was returned to your balance${rf.note ? `: ${rf.note}` : "."}`]);
-      if (s.me.topUps) extra = `<h3>Add money</h3><p class="soft">You pay on Paystack's page, by card, transfer or USSD, and come back here.</p><div class="amounts">${s.me.topUps.map((k) => `<button class="btn" data-act="topup" data-k="${k}">${naira(k)}</button>`).join("")}</div>`;
+      if (s.me.topUps) extra = `<h3>Add money</h3><p class="soft">${s.me.currency === "USD" ? "You pay in US dollars on Paystack's page, with a card that works for international payments, and come back here. What you buy does not run out with time." : "You pay on Paystack's page, by card, transfer or USSD, and come back here."}</p><div class="amounts">${s.me.topUps.map((k) => `<button class="btn" data-act="topup" data-k="${k}">${naira(k)}</button>`).join("")}</div>`;
     } else if (st.freeQuota) rows.push(["Free requests left today", `${Math.max(0, st.freeQuota.limit - st.freeQuota.used)} of ${st.freeQuota.limit}`, "Resets at midnight UTC."]);
     if (s.me) { /* The service's own account is not this person's business. */ } else if (!st.keySet) rows.push(["OpenRouter", "Not connected", "Only models that need no account can run. To connect, run “ladder login” on the computer running Ladder AI."]);
     else if (typeof st.creditUsd === "number") rows.push(["OpenRouter credit", st.creditUsd > 0 ? `$${st.creditUsd.toFixed(2)}` : "None", st.creditUsd > 0 ? "Paid models draw on this." : "Paid models cannot run until credit is added at openrouter.ai/credits."]);
@@ -360,7 +381,7 @@
     const row = (m) => `<li data-k="${m.ready ? "ready" : "blocked"}"><span>${esc(label(m.id))}</span><span>${m.free ? "Free" : m.inputUsdPerM === null ? "" : `about ${usd(m.typicalTaskUsd)} a task`}</span><small>${m.ready ? (m.standby ? "Standing by" : "Ready") : esc(WHY[m.blocker] || "not available")}${m.attempts ? ` · worked ${m.passes} of ${m.attempts} times here` : ""}</small></li>`;
     return `<dl class="today">${rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd><small>${esc(r[2])}</small>`).join("")}</dl>
       ${extra}
-      ${s.me ? `<p class="own">${s.me.topUps && s.me.balanceKobo > 0 && !(s.me.refund || {}).waitingKobo ? '<button class="btn quiet" data-act="refund">Send my unused balance back…</button>' : ""}<a class="btn quiet" href="/api/export" download>Download everything of mine</a><button class="btn quiet" data-act="leave">Delete my account…</button></p>` : ""}
+      ${s.me ? `<p class="own">${s.me.topUps && s.me.balanceKobo > 0 && !(s.me.refund || {}).waitingKobo ? '<button class="btn quiet" data-act="refund">Send my unused balance back…</button>' : ""}${s.me.currency ? '<button class="btn quiet" data-act="place">Change my country…</button>' : ""}<a class="btn quiet" href="/api/export" download>Download everything of mine</a><button class="btn quiet" data-act="leave">Delete my account…</button></p>` : ""}
       <p class="soft">Ladder AI starts with the cheapest model and moves to a stronger one only if the result does not work.</p>
       ${st.lineup ? st.lineup.tiers.map((t) => `<h3>${esc(t.name)}</h3><ul class="models">${t.models.map(row).join("")}</ul>`).join("") : ""}`;
   }
@@ -419,6 +440,22 @@
     const link = (url, text) => (/^https:\/\//.test(url || "") ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${text}</a>` : "");
     const both = [link(s.links.terms, "terms of use"), link(s.links.privacy, "privacy policy")].filter(Boolean);
     return both.length ? `<p class="fine">By signing in you agree to the ${both.join(" and the ")}.</p>` : "";
+  }
+
+  /** A first guess at the country, from the device's clock setting. Only a starting point: the person chooses. */
+  function guessPlace() {
+    let zone = "";
+    try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { /* No guess. */ }
+    const byZone = { "Africa/Lagos": "NG", "Africa/Accra": "GH", "Africa/Nairobi": "KE", "Africa/Johannesburg": "ZA", "Africa/Cairo": "EG", "Africa/Kampala": "UG", "Africa/Dar_es_Salaam": "TZ", "Africa/Kigali": "RW", "Asia/Kolkata": "IN", "Asia/Calcutta": "IN", "Asia/Karachi": "PK", "Asia/Dhaka": "BD", "Asia/Jakarta": "ID", "Asia/Manila": "PH", "America/Sao_Paulo": "BR", "America/Mexico_City": "MX", "America/Bogota": "CO", "America/Lima": "PE", "Europe/London": "GB" };
+    return byZone[zone] || "";
+  }
+  function placeForm() {
+    const now = (s.me && s.me.country) || guessPlace();
+    return `<form id="place"><span class="mark">${icon("ladder")}</span><h1>Where are you?</h1>
+      <p class="soft">This sets the money you see prices in. In Nigeria you pay in naira; everywhere else you pay in US dollars and see roughly what that is in your own currency.</p>
+      <label class="sr" for="country">Country</label><select id="country" class="field" required><option value="">Choose a country</option>${(s.places || []).map((p) => `<option value="${esc(p.code)}"${p.code === now ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+      ${s.pairError ? `<p class="error" role="alert">${esc(s.pairError)}</p>` : ""}
+      <button class="btn main" type="submit">Continue</button></form>`;
   }
 
   function refundHtml() {
@@ -510,6 +547,9 @@
         s.projects = (await call("GET", "/api/projects")).projects;
         await openProject((s.projects[0] || {}).name || "");
       } catch (err) { s.rmError = err.message; show("This project", projectHtml()); }
+    } else if (e.target.id === "place") {
+      try { await call("POST", "/api/place", { country: $("country").value }); s.pairError = ""; if (dlg.open) dlg.close(); await start(); }
+      catch (err) { s.pairError = err.message; if (dlg.open) show("Where are you?", placeForm()); else render(); }
     } else if (e.target.id === "refund") {
       try {
         Object.assign(s.me, await call("POST", "/api/refund/ask", { confirm: true }));
@@ -565,6 +605,11 @@
         try { s.site = (await call("POST", "/api/unpublish", { project: s.project })).site; s.newError = ""; }
         catch (err) { s.newError = err.message; }
         drawPublish();
+        return;
+      case "place":
+        s.pairError = "";
+        try { if (!s.places) s.places = (await call("GET", "/api/places")).places; show("Where are you?", placeForm()); }
+        catch (err) { if (dlg.open) dlg.close(); fail(err); }
         return;
       case "refund": s.newError = ""; show("Ask for a refund", refundHtml()); return;
       case "leave": s.newError = ""; show("Delete my account", leaveHtml()); $("leave-email").focus(); return;

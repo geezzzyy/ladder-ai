@@ -260,3 +260,74 @@ describe("asking for unused money back", () => {
     expect(a.closeRefund(id, 0, "")).toBe(0);
   });
 });
+
+describe("people charged in dollars", () => {
+  // ₦1,600 to the dollar: a dollar unit (a hundredth of a cent) is 16 kobo. ₦10 a day free is 62 units.
+  const BOTH = { freeDailyKobo: 1000, freeDailyTotalKobo: 2500, usd: { freeDailyUnits: 62, koboPerUnit: 16 } };
+
+  it("start in naira, and move to dollars when they say they are elsewhere", () => {
+    const { a, clock } = fresh(BOTH);
+    const ada = person(a, clock, "ada@example.com");
+    expect(a.bySession(ada.token)).toMatchObject({ currency: "NGN" });
+    expect(a.bySession(ada.token)?.country).toBeUndefined();
+    expect(a.setPlace(ada.id, "KE", "USD")).toBe(true);
+    expect(a.bySession(ada.token)).toMatchObject({ currency: "USD", country: "KE" });
+    expect(a.allowance(ada.id)).toEqual({ freeKobo: 62, balanceKobo: 0 });
+  });
+
+  it("cannot be turned on for a service that only takes naira", () => {
+    const { a, clock } = fresh();
+    const ada = person(a, clock, "ada@example.com");
+    expect(a.setPlace(ada.id, "KE", "USD")).toBe(false);
+    expect(a.setPlace(ada.id, "NG", "NGN")).toBe(true);
+  });
+
+  it("share one daily limit on free use with everyone else, counted in kobo", () => {
+    const { a, clock } = fresh(BOTH);
+    const ada = person(a, clock, "ada@example.com");
+    const ken = person(a, clock, "ken@example.com");
+    a.setPlace(ken.id, "KE", "USD");
+    a.charge(ada.id, 1000, 1, "work"); // 1,000 of the day's 2,500 kobo.
+    a.charge(ken.id, 62, 1, "work"); // 62 units = 992 kobo.
+    const eve = person(a, clock, "eve@example.com");
+    a.setPlace(eve.id, "GH", "USD");
+    // 508 kobo are left for everyone: 31 dollar units, or 508 kobo.
+    expect(a.allowance(eve.id).freeKobo).toBe(31);
+    const bola = person(a, clock, "bola@example.com");
+    expect(a.allowance(bola.id).freeKobo).toBe(508);
+  });
+
+  it("do not get a second allowance by changing country, and cannot change while holding money", () => {
+    const { a, clock } = fresh(BOTH);
+    const ada = person(a, clock, "ada@example.com");
+    a.charge(ada.id, 800, 1, "work");
+    expect(a.setPlace(ada.id, "KE", "USD")).toBe(true);
+    expect(a.allowance(ada.id).freeKobo).toBe(12); // 800 kobo used is 50 units of 62.
+    const ref = a.startPayment(ada.id, 20_000);
+    expect(a.confirmPayment(ref, 200, "USD")).toBe(20_000);
+    expect(a.setPlace(ada.id, "NG", "NGN")).toBe(false);
+    expect(a.setPlace(ada.id, "GH", "USD")).toBe(true);
+    const id = a.askRefund(ada.id)?.id ?? 0;
+    expect(a.setPlace(ada.id, "NG", "NGN")).toBe(false);
+    a.closeRefund(id, 0, "no");
+  });
+
+  it("are credited only for a payment in dollars, of the cents asked for", () => {
+    const { a, clock } = fresh(BOTH);
+    const ken = person(a, clock, "ken@example.com");
+    a.setPlace(ken.id, "KE", "USD");
+    const ref = a.startPayment(ken.id, 20_000); // $2
+    expect(a.confirmPayment(ref, 200, "NGN")).toBe(0);
+    expect(a.confirmPayment(ref, 20_000, "USD")).toBe(0);
+    expect(a.confirmPayment(ref, 199, "USD")).toBe(0);
+    expect(a.confirmPayment(ref, 200, "USD")).toBe(20_000);
+    expect(a.allowance(ken.id).balanceKobo).toBe(20_000);
+    // Sent back only in whole cents; the fraction of a cent stays with them.
+    a.charge(ken.id, 62 + 1234, 1, "work");
+    const id = a.askRefund(ken.id)?.id ?? 0;
+    expect(a.refunds()[0]).toMatchObject({ currency: "USD", kobo: 18_766 });
+    expect(a.refundParts(id, 18_766, 100)).toEqual([{ ref, kobo: 18_700 }]);
+    a.refundSent(id, ref, 18_700);
+    expect(a.closeRefund(id, 0, "")).toBe(66);
+  });
+});

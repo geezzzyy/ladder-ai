@@ -121,8 +121,11 @@ balance that is used only after that day's free allowance, and it does not
 expire while your account is open.
 
 **What things cost.** A task costs what the AI models charge us for it, in
-dollars, turned into naira at the rate we set, plus a margin that pays for
-running the service. The app shows what each task cost. We may change the
+dollars, plus a margin that pays for running the service. In Nigeria that is
+turned into naira at the rate we set, and you pay in naira. Elsewhere you pay
+in US dollars; the figure shown in your own currency is an estimate at the
+day's exchange rate, and your bank or card company decides what the dollars
+actually cost you. The app shows what each task cost. We may change the
 rate and the margin; changes apply to tasks started afterwards.
 
 **Refunds.** You can ask for your unused paid balance back from "Models and

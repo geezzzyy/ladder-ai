@@ -113,7 +113,8 @@ function parseHosted(raw: unknown): Hosted {
     margin: raw.margin === undefined ? 1.3 : num(raw, "margin", "config.hosted"),
     freeDailyNaira: num(raw, "freeDailyNaira", "config.hosted"),
     freeDailyTotalNaira: num(raw, "freeDailyTotalNaira", "config.hosted"),
-    topUpNaira: [500, 1500, 5000],
+    topUpNaira: [],
+    topUpUsd: [2, 10, 20],
   };
   if (raw.payments !== undefined) {
     if (raw.payments !== "paystack") throw new Error('config.hosted.payments must be "paystack" or left out');
@@ -125,9 +126,21 @@ function parseHosted(raw: unknown): Hosted {
     if (!Array.isArray(list) || list.length === 0 || list.length > 6 || !list.every((n): n is number => Number.isInteger(n) && n >= 100 && n <= 500_000)) throw new Error("config.hosted.topUpNaira must list up to six whole amounts from 100 to 500000");
     hosted.topUpNaira = list;
   }
+  if (raw.chargeUsd !== undefined) {
+    if (typeof raw.chargeUsd !== "boolean") throw new Error("config.hosted.chargeUsd must be true or false");
+    hosted.chargeUsd = raw.chargeUsd;
+  }
+  if (raw.topUpUsd !== undefined) {
+    const list = raw.topUpUsd;
+    // Whole dollars: below one, the processor's fixed fee is most of the payment.
+    if (!Array.isArray(list) || list.length === 0 || list.length > 6 || !list.every((n): n is number => Number.isInteger(n) && n >= 1 && n <= 500)) throw new Error("config.hosted.topUpUsd must list up to six whole amounts from 1 to 500");
+    hosted.topUpUsd = list;
+  }
   // A rate of zero would make everything free; a margin under 1 sells below cost.
   if (hosted.nairaPerUsd < 100) throw new Error("config.hosted.nairaPerUsd must be today's rate, such as 1600");
   if (hosted.margin < 1 || hosted.margin > 3) throw new Error("config.hosted.margin must be from 1 (at cost) to 3");
+  // The same packs in both currencies, with a small one in naira for a first try.
+  if (hosted.topUpNaira.length === 0) hosted.topUpNaira = [500, ...[2, 10, 20].map((usd) => Math.round((usd * hosted.nairaPerUsd) / 100) * 100)];
   if (raw.publicUrl !== undefined) {
     if (typeof raw.publicUrl !== "string" || !URL.canParse(raw.publicUrl) || new URL(raw.publicUrl).protocol !== "https:") throw new Error("config.hosted.publicUrl must be an https address, such as https://app.example.com");
     hosted.publicUrl = raw.publicUrl;

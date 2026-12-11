@@ -414,7 +414,7 @@ describe("downloading everything", () => {
     const out = join(dir, "all");
     writeFileSync(join(dir, "all.zip"), zip.body);
     execFileSync("unzip", ["-q", join(dir, "all.zip"), "-d", out]);
-    expect(JSON.parse(readFileSync(join(out, "account.json"), "utf8"))).toMatchObject({ email: "ada@example.com", paidBalanceNaira: 50, payments: [{ naira: 50, kind: "topup", note: "Welcome" }] });
+    expect(JSON.parse(readFileSync(join(out, "account.json"), "utf8"))).toMatchObject({ email: "ada@example.com", currency: "NGN", paidBalance: 50, payments: [{ amount: 50, kind: "topup", note: "Welcome" }] });
     expect(readFileSync(join(out, "projects", p.name, "index.html"), "utf8")).toContain("<h1>Shop</h1>");
     expect(readFileSync(join(out, "conversations", `${p.name}.json`), "utf8")).toContain("What is on the menu?");
     expect(JSON.parse(readFileSync(join(out, "tasks.json"), "utf8"))).toEqual([]);

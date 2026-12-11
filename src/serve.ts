@@ -9,6 +9,7 @@ import type { SavedResult } from "./engine.js";
 import { advance, Feeds, newTurn, settled, type FeedTurn } from "./feed.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
 import { paidNotice, type Payments } from "./paystack.js";
+import { chargedIn, placeOf, PLACES, UNITS_PER_MAJOR, UNITS_PER_PAYABLE } from "./places.js";
 import { findPicture, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
 import { currentVersion, filesAt, MAX_DOWNLOAD_BYTES, readBlob, REPORT_REASONS, sendSite, siteNameProblem, SiteProblem, writeZip, type Site, type Sites } from "./sites.js";
@@ -44,6 +45,15 @@ export interface AccountsOptions {
   space: (accountId: string) => Space;
   /** What a person is charged, in kobo, for each dollar their work costs: the exchange rate and the margin together. */
   koboPerUsd: number;
+  /**
+   * Set to charge people outside Nigeria in US dollars: what a dollar of model cost is charged as, in dollar
+   * units (the margin is in it), and the amounts offered to buy, in the same units. Left out: everyone is charged in naira.
+   */
+  usd?: { unitsPerUsd: number; amountsUnits: number[] };
+  /** How many of a currency one US dollar is today, for showing dollar prices in a person's own money. Never used to charge. */
+  showRate?: (currency: string) => number | undefined;
+  /** Called when the server stops, to end anything kept running for it. */
+  stop?: () => void;
   /** The address people reach this at (https://…), when it sits behind a proxy that adds the encryption. */
   publicUrl?: string;
   /** Where the terms of use and privacy policy can be read (https addresses), for the sign-in screen. */
@@ -210,7 +220,17 @@ export function createLadderServer(opts: ServeOptions): Server {
 
   /** Sign-in codes asked for from each address in the last hour: one computer must not be able to send mail to thousands. */
   const codeAsks = new Map<string, number[]>();
-  const kobo = (usd: number): number => Math.ceil(usd * (accounts?.koboPerUsd ?? 0));
+  /** What a dollar of model cost is charged as, in the units of the currency this person is charged in. */
+  const perUsd = (account: Account | undefined): number => (account?.currency === "USD" && accounts?.usd !== undefined ? accounts.usd.unitsPerUsd : (accounts?.koboPerUsd ?? 0));
+  const kobo = (usd: number, account: Account | undefined): number => Math.ceil(usd * perUsd(account));
+  /** The amounts this person can buy, in their units. */
+  const packs = (account: Account): number[] => (accounts?.payments === undefined ? [] : account.currency === "USD" ? (accounts.usd?.amountsUnits ?? []) : accounts.payments.amountsKobo);
+  /** Their own country's money, and how much of it one unit of what they are charged in is: for showing only. */
+  const shown = (account: Account): object => {
+    const local = placeOf(account.country)?.currency;
+    const rate = local !== undefined && account.currency === "USD" && local !== "USD" ? accounts?.showRate?.(local) : undefined;
+    return rate !== undefined ? { show: { code: local, perMajor: rate } } : {};
+  };
 
   /** Takes from the person whatever their space has spent since they were last charged. */
   const settle = (who: Who): void => {
@@ -219,7 +239,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       const records = who.space.spending();
       const fresh = records.slice(accounts.store.chargedLines(who.id));
       if (fresh.length === 0) return;
-      accounts.store.charge(who.id, kobo(fresh.reduce((sum, r) => sum + r.costUsd, 0)), records.length, fresh[fresh.length - 1]?.project ?? "");
+      accounts.store.charge(who.id, kobo(fresh.reduce((sum, r) => sum + r.costUsd, 0), who.account), records.length, fresh[fresh.length - 1]?.project ?? "");
     } catch (err) {
       // Never silently: work that is not charged for is the service's money.
       process.stderr.write(`warning: could not charge account ${who.id} (${err instanceof Error ? err.message : String(err)}); it will be tried again after their next task.\n`);
@@ -239,7 +259,7 @@ export function createLadderServer(opts: ServeOptions): Server {
     turn.stage = "Starting";
     // The budget is what the person has left when the task starts. With nothing left, only models that cost nothing are tried.
     const left = accounts !== undefined && who.account !== undefined ? accounts.store.allowance(who.id) : undefined;
-    const cap = left !== undefined && accounts !== undefined ? { LADDER_TASK_CAP_USD: ((left.freeKobo + left.balanceKobo) / accounts.koboPerUsd).toFixed(6) } : {};
+    const cap = left !== undefined && accounts !== undefined ? { LADDER_TASK_CAP_USD: ((left.freeKobo + left.balanceKobo) / perUsd(who.account)).toFixed(6) } : {};
     const child = spawn(opts.cli.cmd, [...opts.cli.pre, ...job.args], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...who.space.env, ...cap } });
     job.child = child;
     let rest = "";
@@ -380,8 +400,8 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (route === "GET /api/me") {
       const me = session(req);
       if (accounts === undefined) return send(res, 200, { paired: me !== undefined });
-      // What each person has left is shown in naira: it is what they pay in.
-      return send(res, 200, { paired: me !== undefined, accounts: true, ...(accounts.links !== undefined ? { links: accounts.links } : {}), ...(sitesOn !== undefined && me !== undefined ? { sites: sitesOn.domain } : {}), ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: accounts.koboPerUsd, ...(accounts.payments !== undefined ? { topUps: accounts.payments.amountsKobo } : {}), ...refundNews(me.id) } : {}) });
+      // What each person has left is in the currency they are charged in. Someone who has not yet said where they are is asked once.
+      return send(res, 200, { paired: me !== undefined, accounts: true, ...(accounts.links !== undefined ? { links: accounts.links } : {}), ...(sitesOn !== undefined && me !== undefined ? { sites: sitesOn.domain } : {}), ...(me?.account ? { email: me.account.email, ...accounts.store.allowance(me.id), koboPerUsd: perUsd(me.account), ...(accounts.usd !== undefined ? { currency: me.account.currency, unitsPerMajor: UNITS_PER_MAJOR[me.account.currency], country: me.account.country ?? null, ...shown(me.account) } : {}), ...(accounts.payments !== undefined ? { topUps: packs(me.account) } : {}), ...refundNews(me.id) } : {}) });
     }
     if (accounts !== undefined && route === "POST /api/signin/start") {
       const email = cleanEmail((await readJson(req)).email);
@@ -468,7 +488,7 @@ export function createLadderServer(opts: ServeOptions): Server {
 
     if (accounts !== undefined && pay !== undefined && route === "POST /api/topup") {
       const amount = (await readJson(req)).kobo;
-      if (who.account === undefined || typeof amount !== "number" || !pay.amountsKobo.includes(amount)) return send(res, 400, { error: "Choose one of the amounts offered." });
+      if (who.account === undefined || typeof amount !== "number" || !packs(who.account).includes(amount)) return send(res, 400, { error: "Choose one of the amounts offered." });
       let ref: string;
       try {
         ref = accounts.store.startPayment(who.id, amount);
@@ -477,7 +497,7 @@ export function createLadderServer(opts: ServeOptions): Server {
         throw err;
       }
       try {
-        return send(res, 200, { url: await pay.start(who.account.email, amount, ref, `${publicUrl?.origin ?? `http://${req.headers.host ?? ""}`}/`) });
+        return send(res, 200, { url: await pay.start(who.account.email, amount / UNITS_PER_PAYABLE[who.account.currency], ref, `${publicUrl?.origin ?? `http://${req.headers.host ?? ""}`}/`, who.account.currency) });
       } catch (err) {
         process.stderr.write(`warning: could not start a payment (${err instanceof Error ? err.message : String(err)})\n`);
         return send(res, 502, { error: "The payment page could not be opened just now. Nothing was charged. Try again in a minute." });
@@ -494,6 +514,17 @@ export function createLadderServer(opts: ServeOptions): Server {
         if (said.paid) accounts.store.confirmPayment(ref, said.kobo, said.currency);
       }
       return send(res, 200, { added: accounts.store.payment(ref)?.added === true, kobo: known.kobo, ...accounts.store.allowance(who.id) });
+    }
+
+    if (accounts?.usd !== undefined && route === "GET /api/places") return send(res, 200, { places: PLACES.map((p) => ({ code: p.code, name: p.name })) });
+    if (accounts?.usd !== undefined && route === "POST /api/place") {
+      const place = placeOf((await readJson(req)).country);
+      if (place === undefined || who.account === undefined) return send(res, 400, { error: "Choose a country from the list." });
+      if ([...jobs.values()].some((j) => j.who.id === who.id)) return send(res, 409, { error: "A task of yours is still running. Wait for it to finish first." });
+      settle(who);
+      // A balance is never converted between currencies: it is spent or sent back first.
+      if (!accounts.store.setPlace(who.id, place.code, chargedIn(place))) return send(res, 409, { error: "You have money paid in, in another currency. Spend it or ask for it back before changing country." });
+      return send(res, 200, { country: place.code });
     }
 
     if (accounts !== undefined && pay !== undefined && route === "POST /api/refund/ask") {
@@ -513,8 +544,8 @@ export function createLadderServer(opts: ServeOptions): Server {
       try {
         const text = (path: string, value: unknown): { path: string; read: () => Promise<Buffer> } => ({ path, read: async () => Buffer.from(JSON.stringify(value, null, 2) + "\n", "utf8") });
         const parts = [
-          text("account.json", { email: who.account.email, createdAt: new Date(who.account.createdAt).toISOString(), paidBalanceNaira: who.account.balanceKobo / 100, payments: accounts.store.entries(who.id, 10_000).map((e) => ({ at: new Date(e.at).toISOString(), naira: e.kobo / 100, kind: e.kind, note: e.note })) }),
-          text("tasks.json", (space.spending?.() ?? []).map((r) => ({ at: r.ts, project: r.project, task: r.task, model: r.model, outcome: r.outcome, seconds: r.seconds, costNaira: Math.ceil(kobo(r.costUsd)) / 100 }))),
+          text("account.json", { email: who.account.email, createdAt: new Date(who.account.createdAt).toISOString(), currency: who.account.currency, paidBalance: who.account.balanceKobo / UNITS_PER_MAJOR[who.account.currency], payments: accounts.store.entries(who.id, 10_000).map((e) => ({ at: new Date(e.at).toISOString(), amount: e.kobo / UNITS_PER_MAJOR[who.account?.currency ?? "NGN"], kind: e.kind, note: e.note })) }),
+          text("tasks.json", (space.spending?.() ?? []).map((r) => ({ at: r.ts, project: r.project, task: r.task, model: r.model, outcome: r.outcome, seconds: r.seconds, cost: kobo(r.costUsd, who.account) / UNITS_PER_MAJOR[who.account?.currency ?? "NGN"] }))),
         ];
         let bytes = 0;
         for (const [name, p] of Object.entries(space.projects())) {

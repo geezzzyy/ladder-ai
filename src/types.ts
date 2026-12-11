@@ -161,8 +161,12 @@ export interface Hosted {
   mailFrom?: string;
   /** Set to "paystack" to let people add money. Left out: nobody can pay, and balances stay as they are. */
   payments?: "paystack";
-  /** The amounts offered, in naira. */
+  /** The amounts offered, in naira. Left out: ₦500, and what $2, $10 and $20 come to at nairaPerUsd. */
   topUpNaira: number[];
+  /** Set to charge people outside Nigeria in US dollars (Paystack must have dollars enabled for the business). Left out: everyone pays in naira. */
+  chargeUsd?: boolean;
+  /** The amounts offered in dollars. */
+  topUpUsd: number[];
   /** Where the terms of use and the privacy policy can be read; shown on the sign-in screen. */
   termsUrl?: string;
   privacyUrl?: string;

@@ -14,11 +14,11 @@ export interface Paid { paid: boolean; kobo: number; currency: string }
 
 export interface Payments {
   /** Starts a payment and returns the address of Paystack's page where the person pays. */
-  start(email: string, kobo: number, reference: string, returnTo: string): Promise<string>;
+  start(email: string, kobo: number, reference: string, returnTo: string, currency?: string): Promise<string>;
   /** Asks Paystack what became of a payment. */
   verify(reference: string): Promise<Paid>;
   /** Sends part or all of a payment back to whoever paid it. Paystack takes a few working days to deliver it. */
-  refund(reference: string, kobo: number): Promise<void>;
+  refund(reference: string, kobo: number, currency?: string): Promise<void>;
   /** True if a notice really came from Paystack: it signs each one with the secret key. */
   signed(raw: Buffer, signature: string | undefined): boolean;
 }
@@ -31,8 +31,8 @@ export function paystack(secretKey: string, base = process.env.LADDER_PAYSTACK_U
     return body.data as Record<string, unknown>;
   };
   return {
-    async start(email, kobo, reference, returnTo) {
-      const data = await ask("/transaction/initialize", { method: "POST", body: JSON.stringify({ email, amount: kobo, currency: "NGN", reference, callback_url: returnTo }) });
+    async start(email, kobo, reference, returnTo, currency = "NGN") {
+      const data = await ask("/transaction/initialize", { method: "POST", body: JSON.stringify({ email, amount: kobo, currency, reference, callback_url: returnTo }) });
       const url = data.authorization_url;
       // The person is sent to this address, so it must be Paystack's own and nothing else.
       if (typeof url !== "string" || !URL.canParse(url) || new URL(url).protocol !== "https:") throw new Error("Paystack gave no page to pay on");
@@ -42,9 +42,9 @@ export function paystack(secretKey: string, base = process.env.LADDER_PAYSTACK_U
       const data = await ask(`/transaction/verify/${encodeURIComponent(reference)}`);
       return { paid: data.status === "success", kobo: typeof data.amount === "number" ? data.amount : 0, currency: typeof data.currency === "string" ? data.currency : "" };
     },
-    async refund(reference, kobo) {
+    async refund(reference, kobo, currency = "NGN") {
       if (!Number.isInteger(kobo) || kobo <= 0) throw new Error("a refund must be a whole number of kobo, more than zero");
-      await ask("/refund", { method: "POST", body: JSON.stringify({ transaction: reference, amount: kobo, currency: "NGN" }) });
+      await ask("/refund", { method: "POST", body: JSON.stringify({ transaction: reference, amount: kobo, currency }) });
     },
     signed(raw, signature) {
       if (typeof signature !== "string") return false;

@@ -60,6 +60,8 @@ let store: Accounts;
 let sent: { email: string; code: string }[];
 let publicUrl: string | undefined;
 let eraseFails = false;
+/** Set to run the service the way it is where people outside Nigeria pay in dollars. */
+let dollars = false;
 /** Stands in for Paystack: remembers what it was asked to start, and says a payment is paid when told to. */
 let bank: Server;
 let bankUrl = "";
@@ -68,7 +70,7 @@ let paidAs: Record<string, { status: string; amount: number; currency: string }>
 const SECRET = "sk_test_stand-in";
 
 function start(): Promise<void> {
-  store = new Accounts(":memory:", { freeDailyKobo: 10_000, freeDailyTotalKobo: 1_000_000 });
+  store = new Accounts(":memory:", { freeDailyKobo: 10_000, freeDailyTotalKobo: 1_000_000, ...(dollars ? { usd: { freeDailyUnits: 625, koboPerUnit: 16 } } : {}) });
   const space = (id: string): Space => {
     const home = join(dir, "people", id);
     return { projects: () => loadProjects(join(home, "projects.json")), results: () => [], feedsDir: join(home, "feeds"), spending: () => readLedger(join(home, "ledger.jsonl")), env: { LADDER_HOME: home, LADDER_PROJECTS_DIR: join(home, "projects") } };
@@ -77,7 +79,7 @@ function start(): Promise<void> {
     host: "127.0.0.1", cli: { cmd: process.execPath, pre: [join(dir, "cli.cjs")] }, webRoot: dir, jobs: 3,
     projects: () => ({ mine: { path: dir, verify: ["npm test"], allowFree: false } }), results: () => [],
     onCode: () => { throw new Error("no pairing code is made where people have accounts"); },
-    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, erase: (id) => { if (eraseFails) throw new Error("the disk said no"); rmSync(join(dir, "people", id), { recursive: true, force: true }); }, koboPerUsd: KOBO_PER_USD, ...(publicUrl !== undefined ? { publicUrl } : {}), ...(bankUrl ? { payments: { ...paystack(SECRET, bankUrl), amountsKobo: [50_000, 150_000] } } : {}) },
+    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, erase: (id) => { if (eraseFails) throw new Error("the disk said no"); rmSync(join(dir, "people", id), { recursive: true, force: true }); }, koboPerUsd: KOBO_PER_USD, ...(dollars ? { usd: { unitsPerUsd: 12_500, amountsUnits: [20_000, 100_000] }, showRate: (c: string) => ({ KES: 130 })[c] } : {}), ...(publicUrl !== undefined ? { publicUrl } : {}), ...(bankUrl ? { payments: { ...paystack(SECRET, bankUrl), amountsKobo: [50_000, 150_000] } } : {}) },
   });
   return new Promise<void>((done) => server.listen(0, "127.0.0.1", () => { base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; done(); }));
 }
@@ -88,6 +90,7 @@ beforeEach(async () => {
   writeFileSync(join(dir, "index.html"), "<!doctype html><title>app</title>");
   sent = [];
   eraseFails = false;
+  dollars = false;
   publicUrl = undefined;
   bankUrl = "";
   await start();
@@ -412,6 +415,55 @@ describe("adding money", () => {
     expect((await post("/api/refund/ask", { confirm: true }, ada)).status).toBe(409);
     await answer(ada, p);
     expect((await post("/api/refund/ask", { confirm: true }, ada)).status).toBe(200);
+  });
+  it("asks someone new where they are, then charges them in dollars and shows their own money beside it", async () => {
+    dollars = true;
+    await restart();
+    const ken = await signIn("ken@example.com");
+    expect(await me(ken)).toMatchObject({ currency: "NGN", country: null, topUps: [50_000, 150_000] });
+    expect(((await (await get("/api/places", ken)).json()) as { places: { code: string }[] }).places.some((p) => p.code === "KE")).toBe(true);
+    expect((await post("/api/place", { country: "Atlantis" }, ken)).status).toBe(400);
+    expect((await post("/api/place", { country: "KE" })).status).toBe(401);
+    expect((await post("/api/place", { country: "KE" }, ken)).status).toBe(200);
+    expect(await me(ken)).toMatchObject({ currency: "USD", country: "KE", unitsPerMajor: 10_000, koboPerUsd: 12_500, freeKobo: 625, show: { code: "KES", perMajor: 130 }, topUps: [20_000, 100_000] });
+
+    // A naira amount is not on offer to them; $2 is, and Paystack is asked for 200 cents in dollars.
+    expect((await post("/api/topup", { kobo: 50_000 }, ken)).status).toBe(400);
+    const ref = await begin(ken, 20_000);
+    expect(started[started.length - 1]).toMatchObject({ amount: 200, currency: "USD", reference: ref });
+    const paid = (amount: number, currency: string): object => ({ event: "charge.success", data: { reference: ref, amount, currency, status: "success" } });
+    await notice(paid(200, "NGN"));
+    await notice(paid(20_000, "USD"));
+    expect(await me(ken)).toMatchObject({ balanceKobo: 0 });
+    await notice(paid(200, "USD"));
+    expect(await me(ken)).toMatchObject({ balanceKobo: 20_000 });
+
+    // A task costing 10 cents of model use is charged at cost plus a quarter: 625 units free, 625 from what was paid.
+    const p = await make(ken, "Safari");
+    await post("/api/run", { project: p, mode: "ask", task: "cost 0.10" }, ken);
+    expect((await answer(ken, p)).text).toContain(`cap=${((625 + 20_000) / 12_500).toFixed(6)}`);
+    expect(await me(ken)).toMatchObject({ freeKobo: 0, balanceKobo: 19_375 });
+    // Money held in dollars stays in dollars.
+    expect((await post("/api/place", { country: "NG" }, ken)).status).toBe(409);
+    expect((await post("/api/place", { country: "GH" }, ken)).status).toBe(200);
+  });
+
+  it("leaves people in Nigeria paying in naira on the same service", async () => {
+    dollars = true;
+    await restart();
+    const ada = await signIn("ada@example.com");
+    expect((await post("/api/place", { country: "NG" }, ada)).status).toBe(200);
+    expect(await me(ada)).toMatchObject({ currency: "NGN", country: "NG", unitsPerMajor: 100, koboPerUsd: KOBO_PER_USD, freeKobo: 10_000, topUps: [50_000, 150_000] });
+    expect((await me(ada)) as { show?: unknown }).not.toHaveProperty("show");
+    const ref = await begin(ada, 50_000);
+    expect(started[started.length - 1]).toMatchObject({ amount: 50_000, currency: "NGN", reference: ref });
+  });
+
+  it("has no countries to choose where only naira is taken", async () => {
+    const ada = await signIn("ada@example.com");
+    expect((await get("/api/places", ada)).status).toBe(404);
+    expect((await post("/api/place", { country: "KE" }, ada)).status).toBe(404);
+    expect(await me(ada)).not.toHaveProperty("currency");
   });
 });
 

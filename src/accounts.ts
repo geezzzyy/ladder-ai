@@ -3,6 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { createRequire } from "node:module";
 import type { DatabaseSync } from "node:sqlite";
+import { UNITS_PER_PAYABLE, type Charged } from "./places.js";
 
 /**
  * Who may use a ladder that is run for other people, and what each has left to spend.
@@ -14,7 +15,20 @@ import type { DatabaseSync } from "node:sqlite";
  * is never edited on its own.
  */
 
-export interface Account { id: string; email: string; balanceKobo: number; createdAt: number }
+/**
+ * Amounts called "kobo" here are whole units of the ACCOUNT'S currency: kobo for an account charged in
+ * naira, hundredths of a cent for one charged in dollars (see places.ts). The name is from when there was one currency.
+ */
+export interface Account {
+  id: string;
+  email: string;
+  balanceKobo: number;
+  createdAt: number;
+  /** What this person is charged in. Naira until they say they are somewhere else. */
+  currency: Charged;
+  /** The country they said they are in, once they have. */
+  country?: string;
+}
 
 export interface Allowance {
   /** Left of today's free allowance. */
@@ -24,13 +38,18 @@ export interface Allowance {
 }
 
 /** A request for unused money back. `outcome` is set once the operator has dealt with it. */
-export interface Refund { id: number; accountId: string; email: string; kobo: number; sentKobo: number; askedAt: number; outcome?: "refunded" | "declined"; note?: string }
+export interface Refund { id: number; accountId: string; email: string; currency: Charged; kobo: number; sentKobo: number; askedAt: number; outcome?: "refunded" | "declined"; note?: string }
 
 export interface AccountRules {
   /** What each person may spend a day without paying. */
   freeDailyKobo: number;
   /** What everyone's free use together may cost in a day. Past it, only paid balances are spent. */
   freeDailyTotalKobo: number;
+  /**
+   * Set where people outside Nigeria are charged in dollars: what each may use a day without paying, in
+   * dollar units, and how many kobo one dollar unit is worth, so the day's total can be counted across both.
+   */
+  usd?: { freeDailyUnits: number; koboPerUnit: number };
 }
 
 const CODE_MINUTES = 10;
@@ -52,6 +71,9 @@ export function cleanEmail(raw: unknown): string | undefined {
 }
 
 export class TooSoon extends Error {}
+
+interface AccountRow { id: string; email: string; balance_kobo: number; created_at: number; currency: string; country: string | null }
+const toAccount = (r: AccountRow): Account => ({ id: r.id, email: r.email, balanceKobo: r.balance_kobo, createdAt: r.created_at, currency: r.currency === "USD" ? "USD" : "NGN", ...(r.country !== null ? { country: r.country } : {}) });
 
 export class Accounts {
   private readonly db: DatabaseSync;
@@ -81,7 +103,9 @@ export class Accounts {
     // Added after the first version: a file made before it gains the column here.
     this.db.exec("CREATE TABLE IF NOT EXISTS refunds (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES accounts(id), kobo INTEGER NOT NULL CHECK (kobo > 0), sent_kobo INTEGER NOT NULL DEFAULT 0, asked_at INTEGER NOT NULL, settled_at INTEGER, outcome TEXT, note TEXT NOT NULL DEFAULT '')");
     if (!(this.db.prepare("PRAGMA table_info(payments)").all() as { name: string }[]).some((c) => c.name === "refunded_kobo")) this.db.exec("ALTER TABLE payments ADD COLUMN refunded_kobo INTEGER NOT NULL DEFAULT 0");
-    if (!(this.db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).some((c) => c.name === "deleted_at")) this.db.exec("ALTER TABLE accounts ADD COLUMN deleted_at INTEGER");
+    const columns = (this.db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).map((c) => c.name);
+    if (!columns.includes("deleted_at")) this.db.exec("ALTER TABLE accounts ADD COLUMN deleted_at INTEGER");
+    if (!columns.includes("currency")) this.db.exec("ALTER TABLE accounts ADD COLUMN currency TEXT NOT NULL DEFAULT 'NGN'; ALTER TABLE accounts ADD COLUMN country TEXT;");
   }
 
   close(): void { this.db.close(); }
@@ -138,7 +162,7 @@ export class Accounts {
         // The id names the person's folder, so it is ours to choose and never anything they typed.
         const id = randomBytes(12).toString("hex");
         this.db.prepare("INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?)").run(id, email, now);
-        account = { id, email, balanceKobo: 0, createdAt: now };
+        account = { id, email, balanceKobo: 0, createdAt: now, currency: "NGN" };
         // Someone who deleted their account today and came straight back has already had today's free use.
         const had = this.db.prepare("SELECT day, kobo FROM left_free WHERE email_hash = ?").get(hash(email)) as { day: string; kobo: number } | undefined;
         if (had !== undefined && had.day === day(now) && had.kobo > 0) this.db.prepare("INSERT INTO free_use (account_id, day, kobo) VALUES (?, ?, ?)").run(id, had.day, had.kobo);
@@ -152,8 +176,8 @@ export class Accounts {
   }
 
   private byEmail(email: string): Account | undefined {
-    const r = this.db.prepare("SELECT id, email, balance_kobo, created_at FROM accounts WHERE email = ?").get(email) as { id: string; email: string; balance_kobo: number; created_at: number } | undefined;
-    return r && { id: r.id, email: r.email, balanceKobo: r.balance_kobo, createdAt: r.created_at };
+    const r = this.db.prepare("SELECT id, email, balance_kobo, created_at, currency, country FROM accounts WHERE email = ?").get(email) as AccountRow | undefined;
+    return r && toAccount(r);
   }
 
   /** The account a session token belongs to, if the token is still good. */
@@ -163,20 +187,49 @@ export class Accounts {
   }
 
   bySession(token: string): Account | undefined {
-    const r = this.db.prepare("SELECT a.id, a.email, a.balance_kobo, a.created_at FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?")
-      .get(hash(token), this.now()) as { id: string; email: string; balance_kobo: number; created_at: number } | undefined;
-    return r && { id: r.id, email: r.email, balanceKobo: r.balance_kobo, createdAt: r.created_at };
+    const r = this.db.prepare("SELECT a.id, a.email, a.balance_kobo, a.created_at, a.currency, a.country FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?")
+      .get(hash(token), this.now()) as AccountRow | undefined;
+    return r && toAccount(r);
   }
 
   signOut(token: string): void { this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hash(token)); }
 
+  /** What an account is charged in. */
+  currencyOf(accountId: string): Charged {
+    return (this.db.prepare("SELECT currency FROM accounts WHERE id = ?").get(accountId) as { currency: string } | undefined)?.currency === "USD" ? "USD" : "NGN";
+  }
+
+  /**
+   * Records where a person says they are, which decides what they are charged in. Refused (false) while
+   * they hold money or wait for a refund in the other currency: a balance is never converted, because
+   * the rate between the two is ours to set and theirs to dispute.
+   */
+  setPlace(accountId: string, country: string, currency: Charged): boolean {
+    if (currency === "USD" && this.rules.usd === undefined) return false;
+    return this.atomically(() => {
+      const acct = this.db.prepare("SELECT currency, balance_kobo FROM accounts WHERE id = ? AND deleted_at IS NULL").get(accountId) as { currency: string; balance_kobo: number } | undefined;
+      if (acct === undefined) return false;
+      if (acct.currency !== currency) {
+        if (acct.balance_kobo > 0 || this.refundAsked(accountId) !== undefined) return false;
+        // Today's free use moves with them, at the rate the day's total is counted by, so changing country is not a second allowance.
+        const rate = this.rules.usd?.koboPerUnit ?? 1;
+        this.db.prepare(`UPDATE free_use SET kobo = CAST(${currency === "USD" ? "kobo / ?" : "kobo * ?"} AS INTEGER) WHERE account_id = ? AND day = ?`).run(rate, accountId, day(this.now()));
+      }
+      this.db.prepare("UPDATE accounts SET currency = ?, country = ? WHERE id = ?").run(currency, country, accountId);
+      return true;
+    });
+  }
+
   /** What the person can spend now. The free part shrinks to nothing once everyone's free use has reached the day's total. */
   allowance(accountId: string): Allowance {
     const today = day(this.now());
+    const usd = this.rules.usd;
+    const mine = this.currencyOf(accountId) === "USD" && usd !== undefined ? { daily: usd.freeDailyUnits, kobo: usd.koboPerUnit } : { daily: this.rules.freeDailyKobo, kobo: 1 };
     const used = (this.db.prepare("SELECT kobo FROM free_use WHERE account_id = ? AND day = ?").get(accountId, today) as { kobo: number } | undefined)?.kobo ?? 0;
-    const everyone = (this.db.prepare("SELECT COALESCE(SUM(kobo), 0) AS kobo FROM free_use WHERE day = ?").get(today) as { kobo: number }).kobo;
+    // Counted in kobo whatever each person is charged in: it is one limit on what the service gives away in a day.
+    const everyone = (this.db.prepare("SELECT COALESCE(SUM(CASE WHEN a.currency = 'USD' THEN f.kobo * ? ELSE f.kobo END), 0) AS kobo FROM free_use f JOIN accounts a ON a.id = f.account_id WHERE f.day = ?").get(usd?.koboPerUnit ?? 1, today) as { kobo: number }).kobo;
     const balance = (this.db.prepare("SELECT balance_kobo FROM accounts WHERE id = ?").get(accountId) as { balance_kobo: number } | undefined)?.balance_kobo ?? 0;
-    return { freeKobo: Math.max(0, Math.min(this.rules.freeDailyKobo - used, this.rules.freeDailyTotalKobo - everyone)), balanceKobo: balance };
+    return { freeKobo: Math.max(0, Math.floor(Math.min(mine.daily - used, (this.rules.freeDailyTotalKobo - everyone) / mine.kobo))), balanceKobo: balance };
   }
 
   /**
@@ -237,19 +290,20 @@ export class Accounts {
   }
 
   /** A payment this server started: whose it is, how much it was for, and whether it has been added yet. */
-  payment(ref: string): { accountId: string; kobo: number; added: boolean } | undefined {
-    const r = this.db.prepare("SELECT account_id, kobo, paid_at FROM payments WHERE ref = ?").get(ref) as { account_id: string; kobo: number; paid_at: number | null } | undefined;
-    return r && { accountId: r.account_id, kobo: r.kobo, added: r.paid_at !== null };
+  payment(ref: string): { accountId: string; kobo: number; added: boolean; currency: Charged } | undefined {
+    const r = this.db.prepare("SELECT p.account_id, p.kobo, p.paid_at, a.currency FROM payments p JOIN accounts a ON a.id = p.account_id WHERE p.ref = ?").get(ref) as { account_id: string; kobo: number; paid_at: number | null; currency: string } | undefined;
+    return r && { accountId: r.account_id, kobo: r.kobo, added: r.paid_at !== null, currency: r.currency === "USD" ? "USD" : "NGN" };
   }
 
   /**
    * Adds a payment to its owner's balance, once. Called only when the payment processor has confirmed it:
-   * `paidKobo` and `currency` are what it says was paid, and anything but the full amount in naira adds nothing.
+   * `paidKobo` and `currency` are what it says was paid, in the smallest amount that currency is paid in
+   * (kobo, cents). Anything but the full amount, in the currency the account is charged in, adds nothing.
    * Returns the kobo added now (0 for a repeat, an unknown reference or the wrong amount).
    */
   confirmPayment(ref: string, paidKobo: number, currency: string): number {
     const known = this.payment(ref);
-    if (known === undefined || currency !== "NGN" || paidKobo !== known.kobo) return 0;
+    if (known === undefined || currency !== known.currency || paidKobo * UNITS_PER_PAYABLE[known.currency] !== known.kobo) return 0;
     if (!this.topUp(known.accountId, known.kobo, ref, "Top-up")) return 0;
     this.db.prepare("UPDATE payments SET paid_at = ? WHERE ref = ?").run(this.now(), ref);
     return known.kobo;
@@ -303,8 +357,8 @@ export class Accounts {
 
   /** Requests for money back, oldest first: those waiting, or all of them. */
   refunds(all = false): Refund[] {
-    const rows = this.db.prepare(`SELECT r.id, r.account_id, r.kobo, r.sent_kobo, r.asked_at, r.settled_at, r.outcome, r.note, a.email FROM refunds r JOIN accounts a ON a.id = r.account_id ${all ? "" : "WHERE r.settled_at IS NULL"} ORDER BY r.id`).all() as unknown as { id: number; account_id: string; kobo: number; sent_kobo: number; asked_at: number; settled_at: number | null; outcome: string | null; note: string; email: string }[];
-    return rows.map((r) => ({ id: r.id, accountId: r.account_id, email: r.email, kobo: r.kobo, sentKobo: r.sent_kobo, askedAt: r.asked_at, ...(r.settled_at !== null ? { outcome: r.outcome === "declined" ? "declined" as const : "refunded" as const, note: r.note } : {}) }));
+    const rows = this.db.prepare(`SELECT r.id, r.account_id, r.kobo, r.sent_kobo, r.asked_at, r.settled_at, r.outcome, r.note, a.email, a.currency FROM refunds r JOIN accounts a ON a.id = r.account_id ${all ? "" : "WHERE r.settled_at IS NULL"} ORDER BY r.id`).all() as unknown as { id: number; account_id: string; kobo: number; sent_kobo: number; asked_at: number; settled_at: number | null; outcome: string | null; note: string; email: string; currency: string }[];
+    return rows.map((r) => ({ id: r.id, accountId: r.account_id, email: r.email, currency: r.currency === "USD" ? "USD" as const : "NGN" as const, kobo: r.kobo, sentKobo: r.sent_kobo, askedAt: r.asked_at, ...(r.settled_at !== null ? { outcome: r.outcome === "declined" ? "declined" as const : "refunded" as const, note: r.note } : {}) }));
   }
 
   /**
@@ -312,7 +366,7 @@ export class Accounts {
    * returns money only to the payment it came from, and never more than that payment was.
    * The parts can add up to less than was asked: money added by hand has no payment to go back to.
    */
-  refundParts(id: number, kobo: number): { ref: string; kobo: number }[] {
+  refundParts(id: number, kobo: number, step = 1): { ref: string; kobo: number }[] {
     const refund = this.refunds().find((r) => r.id === id);
     if (refund === undefined) return [];
     const paid = this.db.prepare("SELECT ref, kobo - refunded_kobo AS open FROM payments WHERE account_id = ? AND paid_at IS NOT NULL AND kobo > refunded_kobo ORDER BY paid_at DESC").all(refund.accountId) as { ref: string; open: number }[];
@@ -320,7 +374,9 @@ export class Accounts {
     let left = Math.min(kobo, refund.kobo - refund.sentKobo);
     for (const p of paid) {
       if (left <= 0) break;
-      const part = Math.min(left, p.open);
+      // Only whole payable amounts can be sent (`step` units each): a fraction of a cent stays behind and returns to the balance.
+      const part = Math.floor(Math.min(left, p.open) / step) * step;
+      if (part <= 0) continue;
       parts.push({ ref: p.ref, kobo: part });
       left -= part;
     }

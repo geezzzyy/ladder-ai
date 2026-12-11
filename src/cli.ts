@@ -10,6 +10,8 @@ import { Accounts } from "./accounts.js";
 import { cpuLimited, limitsUnavailable } from "./limits.js";
 import { resendMail, resendSender } from "./mail.js";
 import { REPORT_REASONS, Sites } from "./sites.js";
+import { UNITS_PER_MAJOR, UNITS_PER_PAYABLE, type Charged } from "./places.js";
+import { Rates } from "./rates.js";
 import { paystack } from "./paystack.js";
 import { inside } from "./seal.js";
 import { detectChecks } from "./detect.js";
@@ -88,8 +90,8 @@ Where ladder is run for other people and they can publish:
 
 Where people can pay:
   ladder refunds [--all]                           who has asked for their unused balance back
-  ladder refund <id> [--less <naira>]              send it back through Paystack, to the payments it came from;
-                                                   --less keeps that much back (the processor's fee, say)
+  ladder refund <id> [--less <amount>]             send it back through Paystack, to the payments it came from;
+                                                   --less keeps that much back, in the person's currency (the fee, say)
   ladder refund <id> --decline "<why>"             return it to their balance instead
 
 <project> is a registered name, or "." when you are inside a registered project.
@@ -782,12 +784,18 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
   if (hosted.payments === "paystack" && (payKey === undefined || !payKey.startsWith("sk_"))) throw new Error(`taking payments needs your Paystack secret key: put PAYSTACK_SECRET_KEY in ${join(PATHS.home, ".env")}.`);
   if (hosted.payments === "paystack" && payKey?.startsWith("sk_test_")) out("Payments are in Paystack's TEST mode: no real money moves.");
   const people = join(PATHS.home, "people");
+  const rates = hosted.chargeUsd === true ? new Rates(join(PATHS.home, "rates.json")) : undefined;
+  rates?.keepFresh();
+  if (hosted.chargeUsd === true) out(`People who say they are outside Nigeria are charged in US dollars${hosted.payments === "paystack" ? " (dollars must be enabled for your business at Paystack, or their payments will fail)" : ""}, and shown prices in their own currency at the day's rate.`);
   if (hosted.sitesDomain !== undefined) out(`People can publish their pages at <name>.${hosted.sitesDomain}${hosted.sitesIndexed === true ? "" : ', hidden from search engines ("sitesIndexed": true shows them)'}.${hosted.reportsTo === undefined || key === undefined || hosted.mailFrom === undefined ? ' Reports about them are not emailed (set "reportsTo"); read them with: ladder reports' : ""}`);
   const mail = key !== undefined && hosted.mailFrom !== undefined ? resendMail(key, hosted.mailFrom) : undefined;
   const reportsTo = hosted.reportsTo;
   const tell = mail !== undefined && reportsTo !== undefined ? (subject: string, text: string): Promise<void> => mail(reportsTo, subject, text) : undefined;
   return {
-    store: new Accounts(join(PATHS.home, "people.db"), { freeDailyKobo: Math.round(hosted.freeDailyNaira * 100), freeDailyTotalKobo: Math.round(hosted.freeDailyTotalNaira * 100) }),
+    // A dollar unit is a hundredth of a cent; nairaPerUsd / 100 is how many kobo that is.
+    store: new Accounts(join(PATHS.home, "people.db"), { freeDailyKobo: Math.round(hosted.freeDailyNaira * 100), freeDailyTotalKobo: Math.round(hosted.freeDailyTotalNaira * 100), ...(hosted.chargeUsd === true ? { usd: { freeDailyUnits: Math.round((hosted.freeDailyNaira / hosted.nairaPerUsd) * UNITS_PER_MAJOR.USD), koboPerUnit: hosted.nairaPerUsd / 100 } } : {}) }),
+    ...(hosted.chargeUsd === true ? { usd: { unitsPerUsd: UNITS_PER_MAJOR.USD * hosted.margin, amountsUnits: hosted.topUpUsd.map((n) => n * UNITS_PER_MAJOR.USD) } } : {}),
+    ...(rates !== undefined ? { showRate: (currency: string) => rates.of(currency), stop: () => rates.stop() } : {}),
     sendCode: key !== undefined && hosted.mailFrom !== undefined ? resendSender(key, hosted.mailFrom) : async (email, code) => { out(`Sign-in code for ${email}: ${code}`); },
     // The id is ours (see accounts.ts), never anything a person typed, so it is safe as a folder name.
     space: (id) => spaceAt(join(people, id), configPath),
@@ -809,13 +817,13 @@ async function cmdRefunds(cmd: "refunds" | "refund", args: string[], json: boole
   const db = join(PATHS.home, "people.db");
   if (!existsSync(db)) throw new Error(`there are no accounts here (${db} does not exist). Run this as the user the service runs as.`);
   const people = new Accounts(db, { freeDailyKobo: 0, freeDailyTotalKobo: 0 });
-  const naira = (kobo: number): string => `₦${(kobo / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
+  const money = (units: number, currency: Charged): string => `${currency === "USD" ? "$" : "₦"}${(units / UNITS_PER_MAJOR[currency]).toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
   try {
     if (cmd === "refunds") {
       const list = people.refunds(bool(args, "--all"));
       if (json) { emitJson({ type: "refunds", refunds: list }); return; }
       if (list.length === 0) out("Nobody is waiting for a refund.");
-      for (const r of list) out(`#${r.id}  ${new Date(r.askedAt).toISOString().slice(0, 10)}  ${r.email}  asked for ${naira(r.kobo)}${r.sentKobo > 0 ? `, ${naira(r.sentKobo)} sent` : ""}${r.outcome !== undefined ? `  [${r.outcome}${r.note ? `: ${r.note}` : ""}]` : ""}`);
+      for (const r of list) out(`#${r.id}  ${new Date(r.askedAt).toISOString().slice(0, 10)}  ${r.email}  asked for ${money(r.kobo, r.currency)}${r.sentKobo > 0 ? `, ${money(r.sentKobo, r.currency)} sent` : ""}${r.outcome !== undefined ? `  [${r.outcome}${r.note ? `: ${r.note}` : ""}]` : ""}`);
       if (list.some((r) => r.outcome === undefined)) out('\nSend one back:  ladder refund <id>     Turn one down:  ladder refund <id> --decline "<why>"');
       return;
     }
@@ -823,25 +831,27 @@ async function cmdRefunds(cmd: "refunds" | "refund", args: string[], json: boole
     const lessFlag = flag(args, "--less");
     const id = Number(args[0]);
     const refund = people.refunds().find((r) => r.id === id);
-    if (!Number.isInteger(id) || refund === undefined) throw new Error('usage: ladder refund <id> [--less <naira>]   or   ladder refund <id> --decline "<why>". "ladder refunds" lists the ids.');
+    if (!Number.isInteger(id) || refund === undefined) throw new Error('usage: ladder refund <id> [--less <amount>]   or   ladder refund <id> --decline "<why>". "ladder refunds" lists the ids.');
     if (why !== undefined) {
       if (refund.sentKobo > 0) throw new Error(`part of #${id} has already been sent back, so it cannot be declined. Run "ladder refund ${id}" to finish it.`);
       const back = people.closeRefund(id, 0, why) ?? 0;
       if (json) emitJson({ type: "refund_declined", id, returnedKobo: back });
-      else out(`Declined. ${naira(back)} is back in ${refund.email}'s balance.`);
+      else out(`Declined. ${money(back, refund.currency)} is back in ${refund.email}'s balance.`);
       return;
     }
-    const less = lessFlag === undefined ? 0 : Math.round(Number(lessFlag) * 100);
+    const naira = (units: number): string => money(units, refund.currency);
+    const less = lessFlag === undefined ? 0 : Math.round(Number(lessFlag) * UNITS_PER_MAJOR[refund.currency]);
     const open = refund.kobo - refund.sentKobo;
-    if (!Number.isFinite(less) || less < 0 || less >= open) throw new Error(`--less must be an amount in naira smaller than the ${naira(open)} still to send`);
+    if (!Number.isFinite(less) || less < 0 || less >= open) throw new Error(`--less must be an amount in ${refund.currency === "USD" ? "dollars" : "naira"} smaller than the ${naira(open)} still to send`);
     const key = process.env.PAYSTACK_SECRET_KEY;
     if (key === undefined || !key.startsWith("sk_")) throw new Error(`sending money back needs your Paystack secret key: put PAYSTACK_SECRET_KEY in ${join(PATHS.home, ".env")}.`);
     if (key.startsWith("sk_test_") && !json) out("Paystack is in TEST mode: no real money moves.");
     const pay = paystack(key);
     let sent = 0;
-    for (const part of people.refundParts(id, open - less)) {
+    const payable = UNITS_PER_PAYABLE[refund.currency];
+    for (const part of people.refundParts(id, open - less, payable)) {
       try {
-        await pay.refund(part.ref, part.kobo);
+        await pay.refund(part.ref, part.kobo / payable, refund.currency);
       } catch (err) {
         // What went through stays recorded, so running this again sends only the rest.
         throw new Error(`Paystack did not take the refund against payment ${part.ref} (${err instanceof Error ? err.message : String(err)}). ${sent > 0 ? `${naira(sent)} was sent before that. ` : ""}Nothing is lost: run "ladder refund ${id}" again when it is put right.`);
@@ -935,7 +945,7 @@ async function cmdServe(args: string[], configFlag: string | undefined): Promise
     sessionFile: join(PATHS.run, "web-sessions.json"),
     onCode: (code) => out(`Pairing code: ${code}   (works once; a new one appears here after each use)`),
   });
-  if (accounts !== undefined) server.on("close", () => { accounts.store.close(); accounts.sites?.store.close(); });
+  if (accounts !== undefined) server.on("close", () => { accounts.store.close(); accounts.sites?.store.close(); accounts.stop?.(); });
   await new Promise<void>((done, fail) => {
     server.once("error", (err: NodeJS.ErrnoException) => fail(err.code === "EADDRINUSE" ? new Error(`port ${port} is already in use. Pick another with --port.`) : err));
     server.listen(port, host, done);
