@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -49,6 +49,7 @@ let base: string;
 let store: Accounts;
 let sent: { email: string; code: string }[];
 let publicUrl: string | undefined;
+let eraseFails = false;
 /** Stands in for Paystack: remembers what it was asked to start, and says a payment is paid when told to. */
 let bank: Server;
 let bankUrl = "";
@@ -66,7 +67,7 @@ function start(): Promise<void> {
     host: "127.0.0.1", cli: { cmd: process.execPath, pre: [join(dir, "cli.cjs")] }, webRoot: dir, jobs: 3,
     projects: () => ({ mine: { path: dir, verify: ["npm test"], allowFree: false } }), results: () => [],
     onCode: () => { throw new Error("no pairing code is made where people have accounts"); },
-    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, koboPerUsd: KOBO_PER_USD, ...(publicUrl !== undefined ? { publicUrl } : {}), ...(bankUrl ? { payments: { ...paystack(SECRET, bankUrl), amountsKobo: [50_000, 150_000] } } : {}) },
+    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, erase: (id) => { if (eraseFails) throw new Error("the disk said no"); rmSync(join(dir, "people", id), { recursive: true, force: true }); }, koboPerUsd: KOBO_PER_USD, ...(publicUrl !== undefined ? { publicUrl } : {}), ...(bankUrl ? { payments: { ...paystack(SECRET, bankUrl), amountsKobo: [50_000, 150_000] } } : {}) },
   });
   return new Promise<void>((done) => server.listen(0, "127.0.0.1", () => { base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; done(); }));
 }
@@ -76,6 +77,7 @@ beforeEach(async () => {
   writeFileSync(join(dir, "cli.cjs"), FAKE_CLI);
   writeFileSync(join(dir, "index.html"), "<!doctype html><title>app</title>");
   sent = [];
+  eraseFails = false;
   publicUrl = undefined;
   bankUrl = "";
   await start();
@@ -381,5 +383,76 @@ describe("where nobody can pay", () => {
     expect((await me(ada) as { topUps?: unknown }).topUps).toBeUndefined();
     expect((await post("/api/topup", { kobo: 150_000 }, ada)).status).toBe(404);
     expect((await post("/api/paystack/notice", { event: "charge.success" })).status).toBe(401);
+  });
+});
+
+describe("deleting an account", () => {
+  const idOf = (cookie: string): string => store.bySession(cookie.slice("ladder_session=".length))?.id ?? "";
+
+  it("needs the address typed out, and removes the person's work, sign-in and address", async () => {
+    const ada = await signIn("ada@example.com");
+    const eve = await signIn("eve@example.com");
+    const [adaId, eveId] = [idOf(ada), idOf(eve)];
+    await make(ada, "Shop");
+    await make(eve, "Shop");
+    const { path } = (await (await get("/api/preview?project=shop", ada)).json()) as { path: string };
+    expect((await post("/api/account/delete", {}, ada)).status).toBe(400);
+    expect((await post("/api/account/delete", { email: "eve@example.com" }, ada)).status).toBe(400);
+    expect(existsSync(join(dir, "people", adaId, "projects", "shop"))).toBe(true);
+
+    const res = await post("/api/account/delete", { email: " Ada@Example.com " }, ada);
+    expect([res.status, res.headers.get("set-cookie")]).toEqual([200, expect.stringContaining("Max-Age=0") as string]);
+    expect(existsSync(join(dir, "people", adaId))).toBe(false);
+    expect((await get("/api/projects", ada)).status).toBe(401);
+    // A preview address handed out before stops working with the account.
+    expect((await get(path)).status).toBe(404);
+    // Nobody else is touched.
+    expect(existsSync(join(dir, "people", eveId, "projects", "shop"))).toBe(true);
+    expect(((await (await get("/api/projects", eve)).json()) as { projects: unknown[] }).projects).toHaveLength(1);
+  });
+
+  it("lets the same address start again from nothing, but not with a second free allowance that day", async () => {
+    const ada = await signIn("ada@example.com");
+    const first = idOf(ada);
+    await make(ada, "Shop");
+    await post("/api/run", { project: "shop", task: "cost 0.02", mode: "ask" }, ada);
+    await answer(ada, "shop");
+    await post("/api/account/delete", { email: "ada@example.com" }, ada);
+
+    // Codes are limited to one a minute for an address; the clock is the store's, so sign in through it.
+    const again = store.signIn("ada@example.com", (() => { try { return store.newCode("ada@example.com"); } catch { return ""; } })());
+    expect(again).toBeDefined();
+    const cookie = `ladder_session=${again?.token ?? ""}`;
+    expect(idOf(cookie)).not.toBe(first);
+    expect(await (await get("/api/projects", cookie)).json()).toEqual({ projects: [] });
+    expect(await me(cookie)).toMatchObject({ email: "ada@example.com", freeKobo: 10_000 - 4000, balanceKobo: 0 });
+  });
+
+  it("keeps the record of money, without the address, and gives up what was left", async () => {
+    const ada = await signIn("ada@example.com");
+    const id = idOf(ada);
+    store.topUp(id, 150_000, "pay-1", "Top-up");
+    await post("/api/account/delete", { email: "ada@example.com" }, ada);
+    expect(store.entries(id).map((e) => [e.kind, e.kobo])).toEqual([["closed", -150_000], ["topup", 150_000]]);
+    expect(store.allowance(id).balanceKobo).toBe(0);
+  });
+
+  it("waits for a running task to be stopped", async () => {
+    const ada = await signIn("ada@example.com");
+    await make(ada, "Shop");
+    await post("/api/run", { project: "shop", task: "slow", mode: "ask" }, ada);
+    expect((await post("/api/account/delete", { email: "ada@example.com" }, ada)).status).toBe(409);
+    await answer(ada, "shop");
+    expect((await post("/api/account/delete", { email: "ada@example.com" }, ada)).status).toBe(200);
+  });
+
+  it("leaves the account as it was if the files could not be removed", async () => {
+    const ada = await signIn("ada@example.com");
+    await make(ada, "Shop");
+    eraseFails = true;
+    expect((await post("/api/account/delete", { email: "ada@example.com" }, ada)).status).toBe(500);
+    expect(((await (await get("/api/projects", ada)).json()) as { projects: unknown[] }).projects).toHaveLength(1);
+    eraseFails = false;
+    expect((await post("/api/account/delete", { email: "ada@example.com" }, ada)).status).toBe(200);
   });
 });

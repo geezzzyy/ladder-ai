@@ -393,9 +393,13 @@ projects, conversations and spending of their own.
   In Paystack's dashboard set the webhook address to
   `https://<your address>/api/paystack/notice`.
 
-There is no way yet for a person to delete their account from the app, and
-no refunds screen, so this is for a pilot with people you know, not the
-public. Check that your model provider's terms let you charge other people
+- **Leaving.** A person can delete their account from "Models and spending"
+  by typing their address. Their projects, conversations, pictures, sign-in
+  and address are removed for good. The list of their payments stays, with no
+  address on it, and any paid balance left is given up (they are told first).
+
+There is no refunds screen: a refund is made in Paystack's dashboard. Treat
+this as a pilot with people you know until it has run on a real server. Check that your model provider's terms let you charge other people
 for access before turning payments on.
 
 ## The editor panel

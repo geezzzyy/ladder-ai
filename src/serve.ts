@@ -45,6 +45,8 @@ export interface AccountsOptions {
   koboPerUsd: number;
   /** The address people reach this at (https://…), when it sits behind a proxy that adds the encryption. */
   publicUrl?: string;
+  /** Removes everything in a person's space from this machine, for good. Throws if it could not. */
+  erase: (accountId: string) => void;
   /** Set to let people add money: how payments are taken, and the amounts offered, in kobo. */
   payments?: Payments & { amountsKobo: number[] };
 }
@@ -441,6 +443,20 @@ export function createLadderServer(opts: ServeOptions): Server {
         if (said.paid) accounts.store.confirmPayment(ref, said.kobo, said.currency);
       }
       return send(res, 200, { added: accounts.store.payment(ref)?.added === true, kobo: known.kobo, ...accounts.store.allowance(who.id) });
+    }
+
+    if (accounts !== undefined && route === "POST /api/account/delete") {
+      const typed = cleanEmail((await readJson(req)).email);
+      // Typed out, so that it cannot happen by a slip of the thumb or a page that tricks a click.
+      if (who.account === undefined || typed !== who.account.email) return send(res, 400, { error: "Type your email address exactly to delete your account." });
+      if ([...jobs.values()].some((j) => j.who.id === who.id)) return send(res, 409, { error: "A task of yours is still running. Stop it first." });
+      // Files first: if they cannot be removed the account is still there to try again, not gone with its work left behind.
+      accounts.erase(who.id);
+      accounts.store.remove(who.id);
+      feedsBy.delete(who.id);
+      spaces.delete(who.id);
+      for (const [t, p] of previews) if (p.owner === who.id) previews.delete(t);
+      return send(res, 200, { deleted: true }, { "Set-Cookie": cookieFor("", 0) });
     }
 
     if (route === "GET /api/projects") {

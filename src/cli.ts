@@ -747,6 +747,11 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
     sendCode: key !== undefined && hosted.mailFrom !== undefined ? resendSender(key, hosted.mailFrom) : async (email, code) => { out(`Sign-in code for ${email}: ${code}`); },
     // The id is ours (see accounts.ts), never anything a person typed, so it is safe as a folder name.
     space: (id) => spaceAt(join(people, id), configPath),
+    erase: (id) => {
+      // The one place ladder deletes a whole folder of someone's work, so the name is checked to be an account's and nothing else.
+      if (!/^[0-9a-f]{24}$/.test(id)) throw new Error("not an account id");
+      rmSync(join(people, id), { recursive: true, force: true, maxRetries: 3 });
+    },
     koboPerUsd: hosted.nairaPerUsd * 100 * hosted.margin,
     ...(hosted.payments === "paystack" && payKey !== undefined ? { payments: { ...paystack(payKey), amountsKobo: hosted.topUpNaira.map((n) => n * 100) } } : {}),
     ...(hosted.publicUrl !== undefined ? { publicUrl: hosted.publicUrl } : {}),

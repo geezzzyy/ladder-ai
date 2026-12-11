@@ -68,8 +68,11 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES accounts(id), at INTEGER NOT NULL, kobo INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT UNIQUE, note TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS payments (ref TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), kobo INTEGER NOT NULL, started_at INTEGER NOT NULL, paid_at INTEGER);
+      CREATE TABLE IF NOT EXISTS left_free (email_hash TEXT PRIMARY KEY, day TEXT NOT NULL, kobo INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS free_use (account_id TEXT NOT NULL REFERENCES accounts(id), day TEXT NOT NULL, kobo INTEGER NOT NULL, PRIMARY KEY (account_id, day));
     `);
+    // Added after the first version: a file made before it gains the column here.
+    if (!(this.db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).some((c) => c.name === "deleted_at")) this.db.exec("ALTER TABLE accounts ADD COLUMN deleted_at INTEGER");
   }
 
   close(): void { this.db.close(); }
@@ -125,6 +128,10 @@ export class Accounts {
         const id = randomBytes(12).toString("hex");
         this.db.prepare("INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?)").run(id, email, now);
         account = { id, email, balanceKobo: 0, createdAt: now };
+        // Someone who deleted their account today and came straight back has already had today's free use.
+        const had = this.db.prepare("SELECT day, kobo FROM left_free WHERE email_hash = ?").get(hash(email)) as { day: string; kobo: number } | undefined;
+        if (had !== undefined && had.day === day(now) && had.kobo > 0) this.db.prepare("INSERT INTO free_use (account_id, day, kobo) VALUES (?, ?, ?)").run(id, had.day, had.kobo);
+        this.db.prepare("DELETE FROM left_free WHERE email_hash = ?").run(hash(email));
       }
       const token = randomBytes(32).toString("base64url");
       this.db.prepare("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)").run(hash(token), account.id, now + SESSION_DAYS * 86_400_000);
@@ -230,6 +237,31 @@ export class Accounts {
     if (!this.topUp(known.accountId, known.kobo, ref, "Top-up")) return 0;
     this.db.prepare("UPDATE payments SET paid_at = ? WHERE ref = ?").run(this.now(), ref);
     return known.kobo;
+  }
+
+  /**
+   * Deletes an account: the address, every session and code, and the record of free use all go.
+   * What stays is the list of payments and paid spending, under a name that is no longer anyone's,
+   * because accounts for money must be kept. Whatever was left of a paid balance is given up, and
+   * the record says so. The same address can sign up afresh afterwards.
+   * Returns false if there was no such account.
+   */
+  remove(accountId: string): boolean {
+    const now = this.now();
+    return this.atomically(() => {
+      const acct = this.db.prepare("SELECT email, balance_kobo FROM accounts WHERE id = ? AND deleted_at IS NULL").get(accountId) as { email: string; balance_kobo: number } | undefined;
+      if (acct === undefined) return false;
+      const used = (this.db.prepare("SELECT kobo FROM free_use WHERE account_id = ? AND day = ?").get(accountId, day(now)) as { kobo: number } | undefined)?.kobo ?? 0;
+      // Only a hash of the address, and only until tomorrow matters: enough to stop deleting and rejoining for a fresh allowance.
+      if (used > 0) this.db.prepare("INSERT OR REPLACE INTO left_free (email_hash, day, kobo) VALUES (?, ?, ?)").run(hash(acct.email), day(now), used);
+      this.db.prepare("DELETE FROM left_free WHERE day < ?").run(day(now));
+      this.db.prepare("DELETE FROM sessions WHERE account_id = ?").run(accountId);
+      this.db.prepare("DELETE FROM codes WHERE email = ?").run(acct.email);
+      this.db.prepare("DELETE FROM free_use WHERE account_id = ?").run(accountId);
+      if (acct.balance_kobo > 0) this.db.prepare("INSERT INTO entries (account_id, at, kobo, kind, note) VALUES (?, ?, ?, 'closed', 'Balance given up when the account was deleted')").run(accountId, now, -acct.balance_kobo);
+      this.db.prepare("UPDATE accounts SET email = ?, balance_kobo = 0, deleted_at = ? WHERE id = ?").run(`deleted:${accountId}`, now, accountId);
+      return true;
+    });
   }
 
   /** The person's payments and paid spending, newest first. */

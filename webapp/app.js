@@ -355,8 +355,18 @@
     const row = (m) => `<li data-k="${m.ready ? "ready" : "blocked"}"><span>${esc(label(m.id))}</span><span>${m.free ? "Free" : m.inputUsdPerM === null ? "" : `about ${usd(m.typicalTaskUsd)} a task`}</span><small>${m.ready ? (m.standby ? "Standing by" : "Ready") : esc(WHY[m.blocker] || "not available")}${m.attempts ? ` · worked ${m.passes} of ${m.attempts} times here` : ""}</small></li>`;
     return `<dl class="today">${rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd><small>${esc(r[2])}</small>`).join("")}</dl>
       ${extra}
+      ${s.me ? '<p><button class="btn quiet" data-act="leave">Delete my account…</button></p>' : ""}
       <p class="soft">Ladder AI starts with the cheapest model and moves to a stronger one only if the result does not work.</p>
       ${st.lineup ? st.lineup.tiers.map((t) => `<h3>${esc(t.name)}</h3><ul class="models">${t.models.map(row).join("")}</ul>`).join("") : ""}`;
+  }
+
+  function leaveHtml() {
+    return `<form id="leave"><p>This deletes your projects, your conversations and pictures, and your account, from this service, for good. It cannot be undone.</p>
+      ${s.me.balanceKobo > 0 ? `<p class="error">You have ${naira(s.me.balanceKobo)} paid for and not used. Deleting your account gives it up.</p>` : ""}
+      <p class="soft">A record of any payments you made is kept, without your email address, because accounts for money must be.</p>
+      <label for="leave-email">Type your email address to confirm</label><input type="email" id="leave-email" autocomplete="off" placeholder="${esc(s.me.email)}" required>
+      ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
+      <button class="btn danger" type="submit">Delete my account</button></form>`;
   }
 
   // ---------- what the person does ----------
@@ -411,6 +421,13 @@
     } else if (e.target.id === "signin-code") {
       try { await call("POST", "/api/signin/finish", { email: s.codeFor, code: $("code").value }); Object.assign(s, { pairError: "", codeFor: "" }); await start(); }
       catch (err) { s.pairError = err.message; render(); }
+    } else if (e.target.id === "leave") {
+      try {
+        await call("POST", "/api/account/delete", { email: $("leave-email").value });
+        if (dlg.open) dlg.close();
+        Object.assign(s, { paired: false, me: null, projects: [], project: "", turns: [], status: null, newError: "" });
+        render();
+      } catch (err) { s.newError = err.message; show("Delete my account", leaveHtml()); }
     } else if (e.target.id === "new-project") create();
     else if (e.target.id === "blanks") {
       const given = [...e.target.querySelectorAll("input")].filter((i) => i.value.trim()).map((i) => `${i.dataset.name}: ${i.value.trim()}`);
@@ -447,6 +464,7 @@
         try { window.location.assign((await call("POST", "/api/topup", { kobo: Number(d.k) })).url); }
         catch (err) { b.disabled = false; if (dlg.open) dlg.close(); fail(err); }
         return;
+      case "leave": s.newError = ""; show("Delete my account", leaveHtml()); $("leave-email").focus(); return;
       case "other-email": Object.assign(s, { codeFor: "", pairError: "" }); render(); return;
       case "signout": try { await call("POST", "/api/unpair", {}); } catch (err) { /* Signed out here either way. */ } s.paired = false; render(); return;
       case "idea": return say(b.textContent);

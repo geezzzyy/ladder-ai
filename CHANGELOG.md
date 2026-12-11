@@ -35,6 +35,7 @@ Towards running it for other people (early; Linux only):
 - A sealed agent, its checks and the browser that opens its pages are held to limits on memory, processor time, processes and disk (`"limits"` in the config), so one request cannot take the machine from everyone else. A job that goes over is stopped and told why. Where the limits cannot be enforced, ladder refuses to run rather than run without them.
 - Accounts (`"hosted"` in the config): people sign in to `ladder serve` with their email address and a code, and each has projects, conversations and spending of their own that nobody else can reach. Each gets a free allowance that renews daily and a paid balance in naira; a task can spend only what its owner has left.
 - People with accounts can add money through Paystack (`"payments": "paystack"`; off by default). A balance grows only when Paystack confirms to the server that the full amount was paid.
+- People with accounts can delete them, and everything they made, from the app.
 
 Fixed:
 
