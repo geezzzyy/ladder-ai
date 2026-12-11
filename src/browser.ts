@@ -153,7 +153,9 @@ export async function lookAt(browser: string, urls: string[], limits?: JobLimits
     process.off("exit", stop);
     stop();
     // The browser may still be letting go of its files for a moment after it is killed.
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    // If it is still not gone after that, it is left for the system to clear: a leftover temporary
+    // folder is no reason to report a page that opened properly as a failure.
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* See above. */ }
   }
 }
 

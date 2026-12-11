@@ -1,6 +1,6 @@
 // @ts-check
 /*
- * Turns a model's reply into HTML for the panel: headings, lists, bold,
+ * Turns a model's reply into HTML for the panel: headings, lists, tables, bold,
  * inline code and code blocks, which is what models actually write. It is
  * deliberately small and knows nothing about links or images, so a reply can
  * never make the panel load or open anything. All text is escaped first, so
@@ -26,6 +26,7 @@
     // Bold has to stand clear of words and slashes, or a path such as src/**/*.ts would set it off.
     return esc(held)
       .replace(/(?<![\w/*])\*\*(?![\s/*])(.*?[^\s*])\*\*(?![\w/*])/g, "<strong>$1</strong>")
+      .replace(/(?<![\w/*])\*(?![\s/*])([^*\n]*?[^\s*])\*(?![\w/*])/g, "<em>$1</em>")
       .replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[Number(i)])}</code>`);
   }
 
@@ -110,10 +111,15 @@
       if (ITEM.test(line)) { const drawn = list(lines, i, depth); out.push(drawn.html); i = drawn.next; continue; }
 
       if (startsBlock(line, lines[i + 1])) {
-        // A table: the panel is too narrow to lay one out, so it is shown as written, and scrolls.
+        // A table. It sits in a box of its own that scrolls sideways, because a panel or a phone is narrower than most tables.
+        const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => inline(c.trim()));
+        const head = cells(lines[i]);
+        i += 2;
         const rows = [];
-        while (i < lines.length && lines[i].includes("|")) rows.push(lines[i++]);
-        out.push(`<pre>${esc(rows.join("\n"))}</pre>`);
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim().length > 0) rows.push(cells(lines[i++]));
+        // Every row is given as many cells as the heading has: models leave some off, or add a stray one.
+        const row = (r, tag) => `<tr>${head.map((_, k) => `<${tag}>${r[k] ?? ""}</${tag}>`).join("")}</tr>`;
+        out.push(`<div class="table"><table><thead>${row(head, "th")}</thead><tbody>${rows.map((r) => row(r, "td")).join("")}</tbody></table></div>`);
         continue;
       }
 

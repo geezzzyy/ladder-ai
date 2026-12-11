@@ -89,6 +89,14 @@ ladder ask --thread pricing my-app "What did you change?"     # it remembers, an
 ladder run --thread pricing my-app "Also cap it at 20%"       # builds on the earlier proposal
 ```
 
+For anything that is not about a project, there is a general assistant:
+
+```bash
+ladder chat "Explain recursion with a small Python example"   # no project needed; it remembers the conversation
+```
+
+It answers from what the model knows: it cannot look things up online, read your files or run code. It is the **Chat** row in the web app. It uses the same models and budget as everything else, and free models are allowed, so keep private details out of it.
+
 `ask` runs the agent with editing and the shell switched off. With `--thread`,
 each message is shown the earlier ones. A follow-up change starts from the
 proposal still waiting for review and replaces it with the two combined, so
@@ -291,6 +299,7 @@ What to know before using it:
 - With `--host 0.0.0.0` the connection is **not encrypted**. Use it on a network you trust, never on public Wi-Fi.
 - One task runs at a time.
 - Conversations are kept on the computer running `ladder serve` (in `~/.ladder/feeds`), not in the browser. Each project has one conversation, shared by every paired device.
+- **Chat** is one more conversation, about no project. It is kept the same way, and **Start a new chat** deletes it.
 - The preview shows plain web pages (HTML, CSS and JavaScript). Projects that need a build step or a server of their own cannot be previewed yet.
 - A preview is cut off from the internet, and what it saves (localStorage) lasts only until it is closed.
 - Connecting an OpenRouter account, adding existing folders and opening pull requests are still done from the terminal or the editor panel.

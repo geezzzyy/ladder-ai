@@ -43,8 +43,15 @@ describe("markdown", () => {
     expect(md("```js\"><script>\nx\n```")).toBe("<pre><code>x</code></pre>");
   });
 
-  it("shows a table as written", () => {
-    expect(md("| a | b |\n|---|---|\n| 1 | 2 |\n\nafter")).toBe("<pre>| a | b |\n|---|---|\n| 1 | 2 |</pre><p>after</p>");
+  it("lays a table out, and gives every row as many cells as the heading", () => {
+    expect(md("| a | b |\n|---|---|\n| 1 | **2** |\n| 3 |\n| 4 | 5 | 6 |\n\nafter")).toBe(
+      '<div class="table"><table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td><strong>2</strong></td></tr><tr><td>3</td><td></td></tr><tr><td>4</td><td>5</td></tr></tbody></table></div><p>after</p>');
+    expect(md("Name | Price\n--- | ---\n<b> | ₦500")).toContain("<td>&lt;b&gt;</td><td>₦500</td>");
+  });
+
+  it("slants words between single stars, but leaves sums and file patterns alone", () => {
+    expect(md("to *use* a sort, not **learn** one")).toBe("<p>to <em>use</em> a sort, not <strong>learn</strong> one</p>");
+    expect(md("2 * 3 * 4 and *.ts or *.js and a*b*c")).toBe("<p>2 * 3 * 4 and *.ts or *.js and a*b*c</p>");
   });
 
   it("copes with an unclosed code block, empty text and very deep nesting", () => {

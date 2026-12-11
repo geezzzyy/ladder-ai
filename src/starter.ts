@@ -93,6 +93,25 @@ export async function createProject(title: string, parent: string, taken: (name:
   return { name, path: realpathSync(path) };
 }
 
+/**
+ * The name the general conversation is filed under. It is a project like any other underneath, so
+ * it has the same memory, limits and charging, but it holds no work and is not listed with the rest.
+ * No project a person names can be called this: their names never contain an underscore.
+ */
+export const CHAT = "_chat";
+
+/** Makes the folder the general conversation runs in, if it is not there yet, and returns where it is. */
+export async function ensureChat(parent: string): Promise<string> {
+  const path = join(parent, CHAT);
+  if (!existsSync(join(path, ".git"))) {
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "README.md"), "This folder belongs to the general conversation with Ladder AI. Nothing is built here.\n");
+    await git(path, "init", "-q", "-b", "main");
+    await savePoint(path, "Start");
+  }
+  return realpathSync(path);
+}
+
 const MAX_FILES = 5000;
 
 /** Counts files up to a limit, leaving out what would never be saved. */

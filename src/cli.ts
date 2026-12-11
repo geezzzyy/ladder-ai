@@ -27,7 +27,7 @@ import { sandboxAvailable, sandboxHelp, writeSandbox } from "./sandbox.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
 import { buildDrawPrompt, findDrawings, findPicture, HOW_MANY, keepPictures, makePhotos, PhotoError, putInProject, type Picture } from "./pictures.js";
 import { createLadderServer, type AccountsOptions, type Space } from "./serve.js";
-import { adoptFolder, createProject, goToVersion, listVersions, projectsFolder, savePoint } from "./starter.js";
+import { adoptFolder, CHAT, createProject, ensureChat, goToVersion, listVersions, projectsFolder, savePoint } from "./starter.js";
 import type { AttemptRecord, Config, ProjectConfig } from "./types.js";
 import { verify } from "./verify.js";
 import { applyPatch, createWorkspace, removeWorkspace, revertPatch, uncommittedCount, findNodeModules } from "./workspace.js";
@@ -50,6 +50,7 @@ const HELP = `ladder — try coding tasks on the cheapest model first; move up o
                                                    run a task; prints a patch to review
                                                    --start: begin at a higher tier
                                                    --failing-ok: the task is to fix checks that already fail
+  ladder chat "<message>"                          talk to the general assistant: questions, writing, explaining
   ladder ask <project> "<question>"                answer a question about the code; changes nothing
   ladder plan <project> "<task>"                   propose how a task would be done; changes nothing
   ladder picture <project> "<description>" [--photo]
@@ -179,7 +180,19 @@ async function lineupFor(config: Config, project: { name: string; allowFree: boo
   return { account, models, all, lineup, spentTodayUsd, budgetLeftUsd };
 }
 
-async function cmdRun(config: Config, args: string[], json: boolean, threadId: string | undefined, mode: "run" | "ask" | "plan" | "picture"): Promise<void> {
+/** A message to the general assistant: an ordinary question, asked of a project that holds nothing. */
+async function cmdChat(config: Config, args: string[], json: boolean, threadId: string | undefined): Promise<void> {
+  if (args.join(" ").trim().length === 0) throw new Error('usage: ladder chat "<message>"');
+  const projects = loadProjects(PATHS.projects);
+  if (projects[CHAT] === undefined || !existsSync(projects[CHAT].path)) {
+    // Free models are allowed: nothing of a project's is sent, only what the person types.
+    // Every project must name a check. Nothing is ever changed here, so this one is never run.
+    saveProjects(PATHS.projects, { ...projects, [CHAT]: { path: await ensureChat(projectsFolder()), verify: ["true"], allowFree: true, managed: true, title: "Chat" } });
+  }
+  await cmdRun(config, [CHAT, ...args], json, threadId ?? "chat", "ask", true);
+}
+
+async function cmdRun(config: Config, args: string[], json: boolean, threadId: string | undefined, mode: "run" | "ask" | "plan" | "picture", chat = false): Promise<void> {
   const ask = mode !== "run";
   // Options are read only from the ends, so the task text may itself contain them.
   const atEdge = (name: string): boolean => args[0] === name || args[1] === name || args[args.length - 1] === name || args[args.length - 2] === name;
@@ -230,7 +243,7 @@ async function cmdRun(config: Config, args: string[], json: boolean, threadId: s
     try {
       answer = await askQuestion(mode === "picture"
         ? { ...common, prompt: buildDrawPrompt(task), refuse: (reply) => { const f = findDrawings(reply); return f.drawings.length > 0 ? undefined : `it did not draw anything usable${f.problems[0] !== undefined ? `: ${f.problems[0]}` : ""}`; } }
-        : { ...common, readOnlyMode: mode === "plan" ? "plan" : "ask" });
+        : { ...common, readOnlyMode: chat ? "chat" : mode === "plan" ? "plan" : "ask" });
     } finally {
       progress.clear();
       process.off("SIGINT", onSignal);
@@ -1025,6 +1038,7 @@ async function main(): Promise<boolean> {
     switch (cmd) {
       case "run": await cmdRun(config, rest, json, threadId, "run"); return json;
       case "ask": await cmdRun(config, rest, json, threadId, "ask"); return json;
+      case "chat": await cmdChat(config, rest, json, threadId); return json;
       case "plan": await cmdRun(config, rest, json, threadId, "plan"); return json;
       case "picture": await cmdRun(config, rest, json, undefined, "picture"); return json;
       case "status": await cmdStatus(config, rest, json); return json;

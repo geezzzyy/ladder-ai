@@ -3,6 +3,7 @@
 ## 0.6.0
 
 - The engine inside the plugin is Ladder AI 0.6.0: projects started from nothing, save points and versions, pictures, the rebuilt web app, and download of a project as a zip file. See the main changelog for the full list.
+- Answers show tables as tables.
 
 ## 0.5.0
 

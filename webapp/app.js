@@ -48,8 +48,16 @@
     return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
   }
 
-  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, places: null, sites: "", site: undefined, canPublish: false };
-  const proj = () => s.projects.find((p) => p.name === s.project) || {};
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, places: null, sites: "", site: undefined, canPublish: false, chat: false };
+  /** The general conversation: filed like a project on the server, but nothing is built in it. */
+  const CHAT = "_chat";
+  const inChat = () => s.project === CHAT;
+  const proj = () => (inChat() ? { name: CHAT, title: "Chat", chat: true } : s.projects.find((p) => p.name === s.project) || {});
+  async function loadProjects() {
+    const r = await call("GET", "/api/projects");
+    s.projects = r.projects;
+    s.chat = !!r.chat;
+  }
   const canPicture = () => !!(proj().preview && proj().managed);
 
   async function call(method, path, body) {
@@ -136,9 +144,9 @@
       if (s.paired && s.me && s.me.country === null) { s.places = (await call("GET", "/api/places")).places; render(); return; }
       if (s.paired) await backFromPaying();
       if (s.paired) {
-        s.projects = (await call("GET", "/api/projects")).projects;
+        await loadProjects();
         const kept = store.get("ladder:project");
-        await openProject(s.projects.some((p) => p.name === kept) ? kept : (s.projects[0] || {}).name || "");
+        await openProject((kept === CHAT && s.chat) || s.projects.some((p) => p.name === kept) ? kept : (s.projects[0] || {}).name || "");
       }
     } catch (err) { s.problem = err.message; }
     render();
@@ -147,6 +155,7 @@
   // ---------- pieces ----------
   const SUGGEST = {
     page: ["A page for my food business, with a menu, prices in naira and a WhatsApp order button", "A page about me for job applications: my skills, my projects and how to reach me", "A study timer: 25 minutes of work, 5 minutes of rest, and a count for today"],
+    chat: ["Explain how the internet works, as if I were twelve", "Help me write a short message asking a customer to pay an overdue invoice", "Give me a four-week plan to learn Python from nothing", "What is the difference between a loop and a function? Show a small example"],
     code: ["Give me a tour of this project: the main parts and how they fit together", "Find a small function that has no tests and add tests for it"],
   };
 
@@ -154,10 +163,11 @@
     const l = s.status && s.status.lineup;
     return `<div class="nav"><div class="top"><span class="mark">${icon("ladder")}</span>Ladder AI</div>
       <button class="row" data-act="new">${icon("plus")}<span>New project</span></button>
+      ${s.chat ? `<button class="row" data-act="open" data-p="${CHAT}" aria-current="${inChat()}">${icon("ask")}<span>Chat<small>Ask anything</small></span></button>` : ""}
       ${s.projects.length ? "<h2>Projects</h2>" : ""}
       ${s.projects.map((p) => `<button class="row" data-act="open" data-p="${esc(p.name)}" aria-current="${p.name === s.project}"><span>${esc(p.title || p.name)}</span></button>`).join("")}
       <div class="foot">
-        ${s.project ? '<button class="row" data-act="project"><span>This project<small>' + (s.sites ? "Publish, download, rename or remove it" : "Download, rename or remove it") + "</small></span></button>" : ""}
+        ${inChat() ? (s.turns.length ? '<button class="row" data-act="newchat"><span>Start a new chat<small>Forgets this conversation</small></span></button>' : "") : s.project ? '<button class="row" data-act="project"><span>This project<small>' + (s.sites ? "Publish, download, rename or remove it" : "Download, rename or remove it") + "</small></span></button>" : ""}
         <button class="row" data-act="models"><span>Models and spending<small>${s.me ? `${naira(s.me.freeKobo + s.me.balanceKobo, true)} left to use` : l ? `${l.ready} of ${l.total} models ready` : "Checking…"}</small></span></button>
         <button class="row" data-act="signout"><span>${s.me ? `Sign out<small>${esc(s.me.email)}</small>` : "Sign out of this device"}</span></button>
       </div></div>`;
@@ -201,7 +211,7 @@
 
   function turnHtml(t, i, all) {
     const last = i === all.length - 1;
-    const kind = { ask: "Question", plan: "Plan", picture: t.photo ? "Photo" : "Drawing" }[t.mode];
+    const kind = inChat() ? "" : { ask: "Question", plan: "Plan", picture: t.photo ? "Photo" : "Drawing" }[t.mode];
     let body;
     if (t.status === "working") {
       const slow = t.mode === "run" && proj().preview ? '<p class="soft">A new page takes two to five minutes. You can close this and come back.</p>' : "";
@@ -220,6 +230,11 @@
 
   function feedHtml() {
     const top = (s.problem ? `<p class="banner error" role="alert">${esc(s.problem)} <button class="btn quiet" data-act="dismiss">Dismiss</button></p>` : "") + (s.notice ? `<p class="banner" role="status">${esc(s.notice)} <button class="btn quiet" data-act="dismiss">Dismiss</button></p>` : "") + (s.offline ? '<p class="banner">Connection lost. Your work is safe and still running; reconnecting…</p>' : "");
+    if (inChat()) {
+      if (s.turns.length === 0) return `${top}<div class="welcome"><h2>What can I help with?</h2><p class="soft">Questions, explanations, writing, study help, ideas. To build a website, start a project instead.</p><div class="ideas">${SUGGEST.chat.map((x) => `<button class="btn" data-act="idea">${esc(x)}</button>`).join("")}</div></div>`;
+      const last = s.turns[s.turns.length - 1];
+      return top + s.turns.map(turnHtml).join("") + (last.status === "done" ? '<p class="after"><button class="btn quiet" data-act="toproject">Build this as a project…</button></p>' : "");
+    }
     if (s.projects.length === 0) return `${top}<div class="welcome"><h2>What do you want to build?</h2>${startForm()}</div>`;
     if (s.turns.length > 0) return top + s.turns.map(turnHtml).join("");
     const l = s.status && s.status.lineup;
@@ -327,11 +342,14 @@
     const say = !lastTurn ? "" : lastTurn.status === "working" ? lastTurn.stage : lastTurn.status === "done" ? "Done." : lastTurn.text;
     if ($("status").textContent !== say) $("status").textContent = say;
 
-    $("composer").hidden = $("fine").hidden = s.projects.length === 0;
+    const chat = inChat();
+    $("composer").hidden = $("fine").hidden = s.projects.length === 0 && !chat;
+    if (chat) { s.mode = "run"; s.menu = false; }
+    $("plus").hidden = chat;
     if (s.mode === "picture" && !canPicture()) s.mode = "run";
     const chip = { ask: "Question", plan: "Plan", picture: s.photo ? "Photo" : "Drawing" }[s.mode];
     redraw("chip", chip ? `<span class="chip">${chip}<button type="button" class="icon" data-act="mode" data-m="run" aria-label="Back to making changes">${icon("x")}</button></span>` : "");
-    $("input").placeholder = { ask: "Ask about your project", plan: "Describe the task to plan", picture: "Describe the picture" }[s.mode] || (s.turns.length ? "Ask for a change" : "Describe what you want");
+    $("input").placeholder = { ask: "Ask about your project", plan: "Describe the task to plan", picture: "Describe the picture" }[s.mode] || (chat ? (s.turns.length ? "Reply" : "Ask anything") : s.turns.length ? "Ask for a change" : "Describe what you want");
     $("menu").hidden = !s.menu;
     $("plus").setAttribute("aria-expanded", String(s.menu));
     if (s.menu) redraw("menu", menuHtml());
@@ -339,7 +357,7 @@
     send.innerHTML = s.working ? icon("stop") : icon("up");
     send.setAttribute("aria-label", s.working ? "Stop" : "Send");
     send.disabled = !s.working && (s.busy || $("input").value.trim().length === 0);
-    $("fine").textContent = s.busy && !s.working ? "Another project is being worked on. This one can start when it finishes." : p.preview ? "Check names, prices and phone numbers before you share your page." : p.verify ? `Checked by ${p.verify.join(", ")} before you see it.` : "";
+    $("fine").textContent = chat ? "Answers can be wrong, and it cannot look things up online. Free models may keep what you write, so leave private details out." : s.busy && !s.working ? "Another project is being worked on. This one can start when it finishes." : p.preview ? "Check names, prices and phone numbers before you share your page." : p.verify ? `Checked by ${p.verify.join(", ")} before you see it.` : "";
 
     if (!look) return;
     redraw("tabs", [["preview", "Preview"], ...(p.managed ? [["versions", "Versions"]] : [])].map((x) => `<button data-act="tab" data-t="${x[0]}" aria-pressed="${s.tab === x[0]}">${x[1]}</button>`).join(""));
@@ -381,7 +399,7 @@
     const row = (m) => `<li data-k="${m.ready ? "ready" : "blocked"}"><span>${esc(label(m.id))}</span><span>${m.free ? "Free" : m.inputUsdPerM === null ? "" : `about ${usd(m.typicalTaskUsd)} a task`}</span><small>${m.ready ? (m.standby ? "Standing by" : "Ready") : esc(WHY[m.blocker] || "not available")}${m.attempts ? ` · worked ${m.passes} of ${m.attempts} times here` : ""}</small></li>`;
     return `<dl class="today">${rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd><small>${esc(r[2])}</small>`).join("")}</dl>
       ${extra}
-      ${s.me ? `<p class="own">${s.me.topUps && s.me.balanceKobo > 0 && !(s.me.refund || {}).waitingKobo ? '<button class="btn quiet" data-act="refund">Send my unused balance back…</button>' : ""}${s.me.currency ? '<button class="btn quiet" data-act="place">Change my country…</button>' : ""}<a class="btn quiet" href="/api/export" download>Download everything of mine</a><button class="btn quiet" data-act="leave">Delete my account…</button></p>` : ""}
+      ${s.me ? `<p class="own">${s.me.topUps && s.me.balanceKobo > 0 && !(s.me.refund || {}).waitingKobo ? '<button class="btn quiet" data-act="refund">Send my unused balance back…</button>' : ""}${s.me.currency ? '<button class="btn quiet" data-act="country">Change my country…</button>' : ""}<a class="btn quiet" href="/api/export" download>Download everything of mine</a><button class="btn quiet" data-act="leave">Delete my account…</button></p>` : ""}
       <p class="soft">Ladder AI starts with the cheapest model and moves to a stronger one only if the result does not work.</p>
       ${st.lineup ? st.lineup.tiers.map((t) => `<h3>${esc(t.name)}</h3><ul class="models">${t.models.map(row).join("")}</ul>`).join("") : ""}`;
   }
@@ -479,7 +497,8 @@
     if (s.working) { call("POST", "/api/stop", { project: s.project }).catch(fail); return; }
     if (!task || s.busy) return;
     try {
-      await call("POST", "/api/run", { project: s.project, mode, task, photo: !!photo });
+      if (inChat()) await call("POST", "/api/chat", { task });
+      else await call("POST", "/api/run", { project: s.project, mode, task, photo: !!photo });
       Object.assign(s, { mode: "run", menu: false, problem: "", side: "chat" });
       await sync();
       $("feed").scrollTop = $("feed").scrollHeight;
@@ -495,7 +514,7 @@
     drawNew();
     try {
       const made = await call("POST", "/api/new", { title, allowFree });
-      s.projects = (await call("GET", "/api/projects")).projects;
+      await loadProjects();
       s.creating = false;
       if (dlg.open) dlg.close();
       await openProject(made.name);
@@ -544,7 +563,7 @@
       try {
         await call("POST", "/api/remove", { project: s.project, confirm: $("rm-name").value.trim() });
         if (dlg.open) dlg.close();
-        s.projects = (await call("GET", "/api/projects")).projects;
+        await loadProjects();
         await openProject((s.projects[0] || {}).name || "");
       } catch (err) { s.rmError = err.message; show("This project", projectHtml()); }
     } else if (e.target.id === "place") {
@@ -606,7 +625,7 @@
         catch (err) { s.newError = err.message; }
         drawPublish();
         return;
-      case "place":
+      case "country":
         s.pairError = "";
         try { if (!s.places) s.places = (await call("GET", "/api/places")).places; show("Where are you?", placeForm()); }
         catch (err) { if (dlg.open) dlg.close(); fail(err); }
@@ -615,6 +634,21 @@
       case "leave": s.newError = ""; show("Delete my account", leaveHtml()); $("leave-email").focus(); return;
       case "other-email": Object.assign(s, { codeFor: "", pairError: "" }); render(); return;
       case "signout": try { await call("POST", "/api/unpair", {}); } catch (err) { /* Signed out here either way. */ } s.paired = false; render(); return;
+      case "newchat": show("Start a new chat", '<p>This forgets the conversation so far, here and on the server. It cannot be brought back.</p><p class="acts"><button class="btn main" data-act="forgetchat">Start a new chat</button><button class="btn" data-act="close">Keep it</button></p>'); return;
+      case "forgetchat":
+        b.disabled = true;
+        try { await call("POST", "/api/chat/clear", {}); if (dlg.open) dlg.close(); await openProject(CHAT); }
+        catch (err) { if (dlg.open) dlg.close(); fail(err); }
+        return;
+      case "toproject": {
+        // The request that led here is the best first description of what to build.
+        const asked = (s.turns[s.turns.length - 1] || {}).task || "";
+        s.newError = "";
+        show("New project", startForm());
+        $("np-idea").value = asked.slice(0, 2000);
+        $("np-title").focus();
+        return;
+      }
       case "idea": return say(b.textContent);
       case "fix": return say(`The page shows this error: ${s.told}\nPlease fix it.`);
       case "doplan": return send("run", "Carry out the plan you proposed above.");

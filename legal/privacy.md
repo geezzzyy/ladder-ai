@@ -19,6 +19,7 @@ and there is no advertising or tracking.
 | Sign-in codes | To check it is you. Stored scrambled, so that reading our records does not let anyone sign in | 10 minutes |
 | A record that your browser is signed in. Stored scrambled, the same way | So you do not need a code every visit | 30 days, or until you sign out |
 | Your projects: their files, every saved version, your conversation with Ladder AI, and pictures made for you | This is the service | Until you delete the project or your account |
+| What you write in Chat, the general assistant, and its answers | This is the service | Until you choose "Start a new chat", or delete your account |
 | Changes you turned down | So a mis-tap can be undone | 7 days |
 | A record of each task: the project, what you asked for, which AI model did it, how long it took and what it cost | To work out what you owe, to keep within your budget, and to learn which models do which work well | Until you delete your account |
 | How much of the free allowance you used each day | To apply the allowance | Until you delete your account |

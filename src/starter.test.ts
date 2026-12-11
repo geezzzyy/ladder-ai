@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { adoptFolder, createProject, savePoint, slug } from "./starter.js";
+import { buildChatPrompt } from "./engine.js";
+import { adoptFolder, CHAT, createProject, ensureChat, savePoint, slug } from "./starter.js";
 
 let root: string;
 const git = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -79,5 +80,24 @@ describe("savePoint", () => {
     expect(await savePoint(p.path, "Add an about page\nwith details")).toBe(true);
     expect(await savePoint(p.path, "again")).toBe(false);
     expect(git(p.path, "log", "-1", "--format=%s")).toBe("Add an about page");
+  });
+});
+
+describe("the general conversation's folder", () => {
+  it("is made once, holds nothing to build on, and has a name no project can be given", async () => {
+    const first = await ensureChat(join(root, "new"));
+    expect(first).toBe(join(root, "new", CHAT));
+    expect(git(first, "status", "--porcelain")).toBe("");
+    const made = git(first, "rev-parse", "HEAD");
+    expect(await ensureChat(join(root, "new"))).toBe(first);
+    expect(git(first, "rev-parse", "HEAD")).toBe(made);
+    expect(slug(CHAT)).not.toBe(CHAT);
+  });
+
+  it("asks for an answer to the message itself, with what was said before", () => {
+    const prompt = buildChatPrompt("And in French?", "Earlier: how do I greet someone in Yoruba?");
+    expect(prompt).toContain("And in French?");
+    expect(prompt).toContain("how do I greet someone in Yoruba?");
+    expect(prompt).toContain("Do not read files, change files or run commands");
   });
 });

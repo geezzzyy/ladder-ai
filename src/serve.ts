@@ -12,6 +12,7 @@ import { paidNotice, type Payments } from "./paystack.js";
 import { chargedIn, placeOf, PLACES, UNITS_PER_MAJOR, UNITS_PER_PAYABLE } from "./places.js";
 import { findPicture, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
+import { CHAT } from "./starter.js";
 import { currentVersion, filesAt, MAX_DOWNLOAD_BYTES, readBlob, REPORT_REASONS, sendSite, siteNameProblem, SiteProblem, writeZip, type Site, type Sites } from "./sites.js";
 import type { AttemptRecord, ProjectConfig } from "./types.js";
 
@@ -580,8 +581,11 @@ export function createLadderServer(opts: ServeOptions): Server {
     }
 
     if (route === "GET /api/projects") {
-      return send(res, 200, { projects: Object.entries(space.projects()).map(([name, p]) => publicProject(name, p)) });
+      // The general conversation is a project underneath, but it is not one of the person's projects.
+      return send(res, 200, { projects: Object.entries(space.projects()).filter(([name]) => name !== CHAT).map(([name, p]) => publicProject(name, p)), chat: true });
     }
+    if (route === "GET /api/status" && url.searchParams.get("project") === CHAT) return send(res, 200, { ...(await cliJson(space, ["status", "--json", "--path", "/"])), project: { name: CHAT, title: "Chat", chat: true }, pending: [], busy: false });
+    if (route === "GET /api/feed" && url.searchParams.get("project") === CHAT) return send(res, 200, { turns: feeds.turns(CHAT).slice(-60), busy: false, working: jobs.has(keyOf(CHAT)) });
     if (route === "GET /api/status") {
       const found = project(space, url.searchParams.get("project"));
       if (!found) return send(res, 404, { error: "No such project." });
@@ -683,11 +687,30 @@ export function createLadderServer(opts: ServeOptions): Server {
     if (route === "POST /api/new") {
       const title = typeof body.title === "string" ? body.title.trim() : "";
       if (title.length === 0 || title.length > 80 || title.startsWith("-")) return send(res, 400, { error: "Give the project a name (up to 80 characters)." });
-      if (accounts !== undefined && Object.keys(space.projects()).length >= MAX_PROJECTS_EACH) return send(res, 400, { error: `You can have up to ${MAX_PROJECTS_EACH} projects here.` });
+      if (accounts !== undefined && Object.keys(space.projects()).filter((n) => n !== CHAT).length >= MAX_PROJECTS_EACH) return send(res, 400, { error: `You can have up to ${MAX_PROJECTS_EACH} projects here.` });
       const made = await cliJson(space, ["new", "--json", title, ...(body.allowFree === true ? ["--allow-free"] : [])]);
       return send(res, 200, { name: made.name });
     }
-    if (!found) return send(res, 404, { error: "No such project." });
+    if (route === "POST /api/chat" || route === "POST /api/chat/clear") {
+      if (jobs.has(keyOf(CHAT))) return send(res, 409, { error: route === "POST /api/chat" ? "Wait for the answer, or stop it first." : "Wait for the answer, or stop it, before starting afresh." });
+      if (route === "POST /api/chat/clear") {
+        // Forgets the conversation: what was said, and what the assistant remembers of it.
+        if (space.projects()[CHAT] !== undefined) await cliJson(space, ["remove", "--json", CHAT, "--delete-files"]);
+        feeds.forget(CHAT);
+        return send(res, 200, { cleared: true });
+      }
+      if (accounts !== undefined && [...jobs.values()].some((j) => j.who.id === who.id)) return send(res, 409, { error: "You already have a task running in a project. Wait for it or stop it first." });
+      const task = typeof body.task === "string" ? body.task.trim() : "";
+      if (task.length === 0 || task.length > 20_000) return send(res, 400, { error: "Write your message (up to 20,000 characters)." });
+      const turn = newTurn(randomBytes(8).toString("hex"), "ask", false, task, new Date());
+      const job: Job = { who, key: keyOf(CHAT), project: CHAT, args: ["chat", "--json", task], turn };
+      jobs.set(job.key, job);
+      feeds.add(CHAT, turn);
+      if (running() < limit) begin(job);
+      else { waiting.push(job); placeInLine(); }
+      return send(res, 200, { id: turn.id });
+    }
+    if (!found || found[0] === CHAT) return send(res, 404, { error: "No such project." });
 
     if (route === "POST /api/run") {
       if (jobs.has(keyOf(found[0]))) return send(res, 409, { error: "This project is already being worked on. Wait for it or stop it first." });

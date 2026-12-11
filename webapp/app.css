@@ -205,3 +205,11 @@ a.btn { color: inherit; text-decoration: none; }
 #place { display: grid; gap: 14px; }
 .pair select { min-height: 56px; }
 .dlg-body #place .mark { display: none; }
+.after { margin-top: -4px; }
+.text em { font-style: italic; }
+.text .table { overflow-x: auto; }
+.text table { border-collapse: collapse; font-size: 0.95em; }
+.text th, .text td { padding: 6px 12px 6px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.text th { font-weight: 600; white-space: nowrap; }
+/* Words in a cell stay whole: a narrow table scrolls sideways before it breaks a word in two. */
+.text th, .text td { overflow-wrap: normal; word-break: normal; min-width: 6em; }

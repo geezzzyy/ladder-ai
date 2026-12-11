@@ -31,7 +31,13 @@ if (cmd === "new") {
   fs.writeFileSync(file, JSON.stringify({ ...projects(), [name]: { path: dir, verify: ["ladder:opens"], allowFree: true, managed: true } }));
   say({ type: "created", name });
 } else if (cmd === "status") say({ type: "status", pending: [], keySet: true });
-else if (cmd === "ask") {
+else if (cmd === "ask" || cmd === "chat") {
+  if (cmd === "chat" && !projects()._chat) {
+    const dir = path.join(process.env.LADDER_PROJECTS_DIR, "_chat");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ ...projects(), _chat: { path: dir, verify: ["true"], allowFree: true, managed: true, title: "Chat" } }));
+  }
   const task = rest[rest.length - 1], cost = Number((/cost ([0-9.]+)/.exec(task) || [0, 0])[1]);
   const done = () => {
     fs.appendFileSync(path.join(home, "ledger.jsonl"), JSON.stringify({ ts: new Date().toISOString(), project: "p", costUsd: cost }) + "\\n");
@@ -128,6 +134,7 @@ async function answer(cookie: string, project: string): Promise<Turn> {
   }
   throw new Error("the task never finished");
 }
+const idOf = (cookie: string): string => store.bySession(cookie.slice("ladder_session=".length))?.id ?? "";
 const me = async (cookie: string): Promise<{ paired: boolean; email?: string; freeKobo?: number; balanceKobo?: number }> => (await (await get("/api/me", cookie)).json()) as { paired: boolean; email?: string; freeKobo?: number; balanceKobo?: number };
 
 describe("signing in to a ladder run for other people", () => {
@@ -143,7 +150,7 @@ describe("signing in to a ladder run for other people", () => {
     expect(sent).toEqual([{ email: "ada@example.com", code: expect.stringMatching(/^\d{6}$/) as string }]);
     expect(await me(ada)).toEqual({ paired: true, accounts: true, email: "ada@example.com", freeKobo: 10_000, balanceKobo: 0, koboPerUsd: KOBO_PER_USD });
     // The server's own projects are not theirs.
-    expect(await (await get("/api/projects", ada)).json()).toEqual({ projects: [] });
+    expect(await (await get("/api/projects", ada)).json()).toEqual({ projects: [], chat: true });
   });
 
   it("turns away a wrong code, a made-up address and a second request straight after the first", async () => {
@@ -187,7 +194,7 @@ describe("one person's work and another's", () => {
     const ada = await signIn("ada@example.com");
     const eve = await signIn("eve@example.com");
     expect(await make(ada, "Shop")).toBe("shop");
-    expect(await (await get("/api/projects", eve)).json()).toEqual({ projects: [] });
+    expect(await (await get("/api/projects", eve)).json()).toEqual({ projects: [], chat: true });
 
     // Everything that takes a project, asked for by the wrong person.
     for (const path of ["/api/feed?project=shop", "/api/status?project=shop", "/api/preview?project=shop", "/api/versions?project=shop", "/api/diff?project=shop&run=r1", "/api/picture?project=shop&run=r1", "/api/option?project=shop&id=a&n=1"]) expect([path, (await get(path, eve)).status]).toEqual([path, 404]);
@@ -477,7 +484,6 @@ describe("where nobody can pay", () => {
 });
 
 describe("deleting an account", () => {
-  const idOf = (cookie: string): string => store.bySession(cookie.slice("ladder_session=".length))?.id ?? "";
 
   it("needs the address typed out, and removes the person's work, sign-in and address", async () => {
     const ada = await signIn("ada@example.com");
@@ -514,7 +520,7 @@ describe("deleting an account", () => {
     expect(again).toBeDefined();
     const cookie = `ladder_session=${again?.token ?? ""}`;
     expect(idOf(cookie)).not.toBe(first);
-    expect(await (await get("/api/projects", cookie)).json()).toEqual({ projects: [] });
+    expect(await (await get("/api/projects", cookie)).json()).toEqual({ projects: [], chat: true });
     expect(await me(cookie)).toMatchObject({ email: "ada@example.com", freeKobo: 10_000 - 4000, balanceKobo: 0 });
   });
 
@@ -565,10 +571,59 @@ describe("renaming and deleting a project", () => {
     expect((await post("/api/remove", { project: "shop" }, ada)).status).toBe(400);
     expect((await post("/api/remove", { project: "shop", confirm: "shap" }, ada)).status).toBe(400);
     expect(await (await post("/api/remove", { project: "shop", confirm: "shop" }, ada)).json()).toEqual({ removed: true, deletedFiles: true });
-    expect(await (await get("/api/projects", ada)).json()).toEqual({ projects: [] });
+    expect(await (await get("/api/projects", ada)).json()).toEqual({ projects: [], chat: true });
 
     // A new project given the same name starts with a clean page, and room has been made under the limit.
     await make(ada, "Shop");
     expect(((await (await get("/api/feed?project=shop", ada)).json()) as { turns: unknown[] }).turns).toEqual([]);
+  });
+});
+
+describe("the general conversation", () => {
+  it("answers before any project exists, is charged like other work, and is not listed as a project", async () => {
+    const ada = await signIn("ada@example.com");
+    expect(((await (await get("/api/feed?project=_chat", ada)).json()) as { turns: unknown[] }).turns).toEqual([]);
+    expect((await get("/api/status?project=_chat", ada)).status).toBe(200);
+    expect((await post("/api/chat", { task: "  " }, ada)).status).toBe(400);
+    const before = (await me(ada)).freeKobo ?? 0;
+    expect((await post("/api/chat", { task: "what is a loop? cost 0.01" }, ada)).status).toBe(200);
+    const said = await answer(ada, "_chat");
+    expect(said).toMatchObject({ status: "done", task: "what is a loop? cost 0.01" });
+    expect((await me(ada)).freeKobo).toBe(before - 0.01 * KOBO_PER_USD);
+    expect(await (await get("/api/projects", ada)).json()).toEqual({ projects: [], chat: true });
+    expect(existsSync(join(dir, "people", idOf(ada), "projects", "_chat"))).toBe(true);
+  });
+
+  it("cannot be built in, published, renamed or removed like a project", async () => {
+    const ada = await signIn("ada@example.com");
+    await post("/api/chat", { task: "hello" }, ada);
+    await answer(ada, "_chat");
+    for (const [path, body] of [["/api/run", { project: "_chat", task: "make a page", mode: "run" }], ["/api/rename", { project: "_chat", title: "Mine" }], ["/api/remove", { project: "_chat", confirm: "_chat" }], ["/api/publish", { project: "_chat" }]] as const)
+      expect((await post(path, body, ada)).status, path).toBe(404);
+  });
+
+  it("does not count toward the limit on projects, and one person's is not another's", async () => {
+    const ada = await signIn("ada@example.com");
+    const ben = await signIn("ben@example.com");
+    await post("/api/chat", { task: "ada's secret" }, ada);
+    await answer(ada, "_chat");
+    expect(((await (await get("/api/feed?project=_chat", ben)).json()) as { turns: unknown[] }).turns).toEqual([]);
+    for (let i = 0; i < 12; i++) await make(ada, `Site ${i}`);
+    expect((await post("/api/new", { title: "One more", allowFree: true }, ada)).status).toBe(400);
+  });
+
+  it("waits its turn behind the person's other work, and forgets everything when asked to start afresh", async () => {
+    const ada = await signIn("ada@example.com");
+    await make(ada, "Shop");
+    await post("/api/run", { project: "shop", task: "slow", mode: "ask" }, ada);
+    expect((await post("/api/chat", { task: "hello" }, ada)).status).toBe(409);
+    await answer(ada, "shop");
+    await post("/api/chat", { task: "slow hello" }, ada);
+    expect((await post("/api/chat", { task: "again" }, ada)).status).toBe(409);
+    expect((await post("/api/chat/clear", {}, ada)).status).toBe(409);
+    await answer(ada, "_chat");
+    expect(await (await post("/api/chat/clear", {}, ada)).json()).toEqual({ cleared: true });
+    expect(((await (await get("/api/feed?project=_chat", ada)).json()) as { turns: unknown[] }).turns).toEqual([]);
+    expect(existsSync(join(dir, "people", idOf(ada), "projects", "_chat"))).toBe(false);
   });
 });

@@ -228,7 +228,7 @@ export interface TaskInput {
   /** Set when the task is to repair checks that already fail, so the baseline is not required to pass. */
   failingBaselineOk?: boolean;
   /** For a read-only run: "plan" asks for a plan of the task instead of an answer to a question. */
-  readOnlyMode?: "ask" | "plan";
+  readOnlyMode?: "ask" | "plan" | "chat";
   /** For a read-only run: exactly what to send the model, instead of the usual instructions for a question. */
   prompt?: string;
   /** For a read-only run: why a reply will not do, or undefined if it will. One that will not do moves on to the next model. */
@@ -344,6 +344,19 @@ export function buildAskPrompt(question: string, history: string): string {
     "",
     "Answer the question by reading the code in this folder. Do not change any files and do not run commands; you are not able to.",
     "Be concrete: name the files and functions you are describing. If you are unsure, say what you could not confirm.",
+  ].join("\n"));
+}
+
+/** The general conversation: no project is being worked on, so nothing in the folder matters and nothing should be looked for. */
+export function buildChatPrompt(message: string, history: string): string {
+  return withHistory(history, [
+    message,
+    "",
+    "You are Ladder AI, a helpful general assistant. This is a conversation, not work on a project: answer the message itself.",
+    "There is nothing useful in this folder. Do not read files, change files or run commands; answer from what you know.",
+    "Write for the person in front of you: clear and direct, in the language they wrote in, with short examples where they help. Use Markdown for lists, tables and code.",
+    "If you are not sure of something, or it may have changed since you were trained, say so plainly. You cannot browse the internet.",
+    "If they want a website or a program built, tell them they can start a project for it from the menu.",
   ].join("\n"));
 }
 
@@ -733,7 +746,7 @@ async function askQuestionReserved(input: TaskInput): Promise<AskResult> {
       ws = await createWorkspace(project.path, paths.workspaces, `${name}-${runId}-${i}`, false);
       await applyPriors(ws, priors, (text) => { log(text); emit({ type: "note", text }); });
       const res = await runAgent({
-        model: cand.model, dir: ws.dir, prompt: input.prompt !== undefined ? input.prompt : input.readOnlyMode === "plan" ? buildPlanPrompt(question, priors.history) : buildAskPrompt(question, priors.history), configPath, verifyCommands: [], readOnly: true,
+        model: cand.model, dir: ws.dir, prompt: input.prompt !== undefined ? input.prompt : input.readOnlyMode === "plan" ? buildPlanPrompt(question, priors.history) : input.readOnlyMode === "chat" ? buildChatPrompt(question, priors.history) : buildAskPrompt(question, priors.history), configPath, verifyCommands: [], readOnly: true,
         timeoutMs: config.attemptTimeoutMinutes * 60_000, costCeilingUsd: Math.max(0, remaining), bin: input.opencodeBin, isolatedConfigHome: emptyConfigHome, ...(config.sealAgent === true ? { seal: true, hide: [paths.home] } : {}), ...(limits !== undefined ? { limits } : {}),
         ...(metered ? { requestCeiling: Math.max(1, freeCap - freeUsed) } : {}),
         onProgress: (requests: number, cost: number) => emit({ type: "progress", index: i, model: cand.model.id, round: 1, phase: "working", requests, costUsd: cost }),

@@ -134,7 +134,7 @@ describe("ladder serve", () => {
   it("lists projects without saying where they are on disk", async () => {
     const cookie = await pair();
     const text = await (await fetch(base + "/api/projects", { headers: { Cookie: cookie } })).text();
-    expect(JSON.parse(text)).toEqual({ projects: [{ name: "demo", title: "demo", allowFree: false, verify: ["npm test"], preview: false, managed: false }] });
+    expect(JSON.parse(text)).toEqual({ chat: true, projects: [{ name: "demo", title: "demo", allowFree: false, verify: ["npm test"], preview: false, managed: false }] });
     expect(text).not.toContain(dir);
   });
 

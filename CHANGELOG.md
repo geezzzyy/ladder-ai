@@ -16,6 +16,13 @@ A new web app, website and look:
 - The website is rewritten for people building their first site, with real examples.
 - Editor panel: the project name no longer shrinks to one letter in a narrow panel, and no text is smaller than 12px.
 
+Not only websites: a general assistant.
+
+- **Chat** in the web app, and `ladder chat "<message>"`: ask anything, with no project. Questions, explanations, writing, study help. It uses the same models, the same free allowance and the same limits as everything else.
+- It remembers the conversation; **Start a new chat** forgets it, on the server as well as on the screen.
+- It cannot look things up online, read files or run code, and the page says so. **Build this as a project…** turns a request into a project.
+- Answers show tables as tables and slanted words as slanted, in the web app and the editor panel.
+
 Start from an idea, with no tests and no git:
 
 - `ladder new "<name>"`, and **New project** in the web app: creates a small web project, ready for its first message. Ladder AI looks after its history; each change you keep is a save point.
