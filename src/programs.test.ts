@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Accounts } from "./accounts.js";
 import { loadProjects } from "./config.js";
 import { buildPrompt } from "./engine.js";
@@ -17,6 +17,7 @@ import { createProject } from "./starter.js";
  * Projects that are programs, through the real command line and the real
  * server: what is started must already run and already pass its own test, or
  * the first task a person gives would fail for a reason that is not theirs.
+ * dist is built once before any test starts (vitest.setup.mjs).
  */
 const HERE = join(__dirname, "..");
 const has = (bin: string): boolean => { try { execFileSync(bin, ["--version"], { stdio: "ignore" }); return true; } catch { return false; } };
@@ -27,8 +28,6 @@ let server: Server;
 let base: string;
 let store: Accounts;
 let sent: { email: string; code: string }[];
-
-beforeAll(() => { execFileSync("npx", ["tsc", "-p", "tsconfig.build.json"], { cwd: HERE }); }, 180_000);
 
 beforeEach(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "ladder-programs-")));

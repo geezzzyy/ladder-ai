@@ -3,8 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runAgent } from "./agent.js";
 import { DEFAULT_LIMITS, limitsUnavailable } from "./limits.js";
 import { sealArgs, sealAvailable } from "./seal.js";
@@ -49,8 +48,7 @@ const reach = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4
 it.runIf(process.env.LADDER_REQUIRE_SEAL === "1")("the seal can be made here", () => { expect(sealAvailable()).toBe(true); });
 
 describe.skipIf(!sealAvailable())("a sealed agent", () => {
-  // The relay runs as a built file. Tests run from source, so build it first if nobody has.
-  beforeAll(() => { if (!existsSync(join(__dirname, "..", "dist", "relay.js"))) execFileSync("npx", ["tsc", "-p", "tsconfig.build.json"], { cwd: join(__dirname, "..") }); }, 120_000);
+  // The relay runs as a built file, which is built once before any test starts (vitest.setup.mjs).
 
   let root: string;
   let provider: Server;

@@ -5,7 +5,7 @@ import { Accounts } from "./accounts.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { forgetProject, listResults, pathsUnder, type SavedResult } from "./engine.js";
 import { loadConfig } from "./config.js";
 import { Sites } from "./sites.js";
@@ -20,8 +20,7 @@ let root: string;
 let home: string;
 let made: string;
 
-// Built afresh: these tests run the program as people do, and an old build would test old behaviour.
-beforeAll(() => { execFileSync("npx", ["tsc", "-p", "tsconfig.build.json"], { cwd: HERE }); }, 180_000);
+// These tests run the program as people do, from dist, which is built once before any test starts (vitest.setup.mjs).
 
 function ladder(...args: string[]): Record<string, unknown> {
   const env = { ...process.env, LADDER_HOME: home, LADDER_PROJECTS_DIR: made, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
