@@ -23,6 +23,13 @@ Not only websites: a general assistant.
 - It cannot look things up online, read files or run code, and the page says so. **Build this as a project…** turns a request into a project.
 - Answers show tables as tables and slanted words as slanted, in the web app and the editor panel.
 
+Programs, as well as pages:
+
+- Start a **Python program** or a **JavaScript program** (`ladder new "<name>" --kind python|javascript`). It begins with a small working example and one test, and needs nothing installed beyond the language. Each change must pass the program's tests before it is kept.
+- **Run** in the web app, and `ladder exec <project>`: runs the saved version and shows what it prints. It is run the way checks are: on a throwaway copy, in the sandbox, with no network and no keys, for at most 20 seconds. You can give it what to type in.
+- **Code** in the web app shows the saved files of a project, to read.
+- Not yet: programs that need packages, or that hold a back-and-forth conversation while running.
+
 Start from an idea, with no tests and no git:
 
 - `ladder new "<name>"`, and **New project** in the web app: creates a small web project, ready for its first message. Ladder AI looks after its history; each change you keep is a save point.

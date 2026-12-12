@@ -48,7 +48,7 @@
     return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
   }
 
-  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, places: null, sites: "", site: undefined, canPublish: false, chat: false };
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, places: null, sites: "", site: undefined, canPublish: false, chat: false, out: null, running: false, files: null, file: "", fileText: null, fileWhy: "" };
   /** The general conversation: filed like a project on the server, but nothing is built in it. */
   const CHAT = "_chat";
   const inChat = () => s.project === CHAT;
@@ -59,6 +59,8 @@
     s.chat = !!r.chat;
   }
   const canPicture = () => !!(proj().preview && proj().managed);
+  /** What the side beside the conversation can show for this project, first one first. */
+  const tabsOf = (p) => [...(p.preview ? [["preview", "Preview"]] : []), ...(p.program ? [["run", "Run"]] : []), ...(p.managed ? [["code", "Code"], ["versions", "Versions"]] : [])];
 
   async function call(method, path, body) {
     const res = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
@@ -98,6 +100,8 @@
     s.previewN += 1;
     s.told = "";
     if (s.tab === "versions") loadVersions();
+    s.files = null;
+    if (s.tab === "code") loadFiles();
     call("GET", `/api/status?${q()}`).then((st) => { s.status = st; render(); }).catch(() => undefined);
     if (s.hosted) whoAmI().then(render).catch(() => undefined);
   }
@@ -107,9 +111,40 @@
     render();
   }
 
+  /** The saved files, and the text of the one being read. */
+  async function loadFiles() {
+    const asked = s.project;
+    try {
+      const r = await call("GET", `/api/files?${q()}`);
+      if (asked !== s.project) return;
+      s.files = r.files;
+      const p = proj();
+      if (!s.files.some((f) => f.path === s.file)) s.file = (s.files.find((f) => f.path === (p.entry || "index.html")) || s.files[0] || {}).path || "";
+      await loadFile(s.file);
+    } catch (err) { s.files = []; s.problem = err.message; render(); }
+  }
+  async function loadFile(path) {
+    const asked = s.project;
+    Object.assign(s, { file: path, fileText: null, fileWhy: "" });
+    render();
+    if (!path) return;
+    try {
+      const r = await call("GET", `/api/file?${q(`&path=${encodeURIComponent(path)}`)}`);
+      if (asked !== s.project || s.file !== path) return;
+      if (r.text === null) s.fileWhy = r.why; else s.fileText = r.text;
+    } catch (err) { s.fileWhy = err.message; }
+    render();
+  }
+  function showTab(tab) {
+    s.tab = tab;
+    if (tab === "versions") { s.versions = null; loadVersions(); }
+    if (tab === "code" && !s.files) loadFiles();
+  }
+
   async function openProject(name) {
     clearTimeout(timer);
-    Object.assign(s, { project: name, status: null, turns: [], working: false, versions: null, preview: "", told: "", problem: "", mode: "run", menu: false, tab: "preview" });
+    Object.assign(s, { project: name, status: null, turns: [], working: false, versions: null, preview: "", told: "", problem: "", mode: "run", menu: false, tab: "preview", out: null, running: false, files: null, file: "", fileText: null, fileWhy: "" });
+    s.tab = (tabsOf(proj())[0] || ["preview"])[0];
     store.set("ladder:project", name);
     render();
     if (!name) return;
@@ -156,6 +191,7 @@
   const SUGGEST = {
     page: ["A page for my food business, with a menu, prices in naira and a WhatsApp order button", "A page about me for job applications: my skills, my projects and how to reach me", "A study timer: 25 minutes of work, 5 minutes of rest, and a count for today"],
     chat: ["Explain how the internet works, as if I were twelve", "Help me write a short message asking a customer to pay an overdue invoice", "Give me a four-week plan to learn Python from nothing", "What is the difference between a loop and a function? Show a small example"],
+    program: ["A tip calculator: it reads the bill and the tip percent, then prints the tip and the total", "Read a list of marks, one on each line, and print the average, the highest and the lowest", "A quiz with five questions about my country that reads the answers and prints the score"],
     code: ["Give me a tour of this project: the main parts and how they fit together", "Find a small function that has no tests and add tests for it"],
   };
 
@@ -173,11 +209,12 @@
       </div></div>`;
   }
 
-  const sides = () => `<div class="seg phone-only" role="group" aria-label="Show">${[["chat", "", "Chat"], ["look", "preview", "Preview"], ...(proj().managed ? [["look", "versions", "Versions"]] : [])].map((x) => `<button data-act="side" data-s="${x[0]}" data-t="${x[1]}" aria-pressed="${s.side === x[0] && (x[0] === "chat" || s.tab === x[1])}">${x[2]}</button>`).join("")}</div>`;
+  const sides = () => `<div class="seg phone-only" role="group" aria-label="Show">${[["chat", "", "Chat"], ...tabsOf(proj()).map((t) => ["look", t[0], t[1]])].map((x) => `<button data-act="side" data-s="${x[0]}" data-t="${x[1]}" aria-pressed="${s.side === x[0] && (x[0] === "chat" || s.tab === x[1])}">${x[2]}</button>`).join("")}</div>`;
 
   function startForm() {
     return `<form class="start" id="new-project">
       <label>What is it called?<input type="text" id="np-title" maxlength="80" required autocomplete="off" placeholder="Mama's Kitchen"></label>
+      <fieldset class="kinds"><legend>What is it?</legend>${[["page", "A web page", "A site or a small app you can share"], ["python", "A Python program", "Runs here and prints its results"], ["node", "A JavaScript program", "Runs here and prints its results"]].map((k, i) => `<label><input type="radio" name="np-kind" id="np-kind-${k[0]}" value="${k[0]}" ${i === 0 ? "checked" : ""}><span>${k[1]}<small>${k[2]}</small></span></label>`).join("")}</fieldset>
       <label>What should it do?<textarea class="field" id="np-idea" rows="4" placeholder="A page for my food business, with a menu, prices and a WhatsApp button"></textarea></label>
       <label class="check"><input type="checkbox" id="np-free" checked><span>Use free models<small>They cost nothing, but the companies running them may keep what you write and learn from it. Untick this for anything private.</small></span></label>
       ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
@@ -239,7 +276,7 @@
     if (s.turns.length > 0) return top + s.turns.map(turnHtml).join("");
     const l = s.status && s.status.lineup;
     const none = l && l.ready === 0 ? '<p class="banner">No model can run on this project yet. Open “Models and spending” to see why.</p>' : "";
-    return `${top}<div class="welcome"><h2>${proj().preview ? "What should we build?" : "What needs doing?"}</h2>${none}<div class="ideas">${SUGGEST[proj().preview ? "page" : "code"].map((x) => `<button class="btn" data-act="idea">${esc(x)}</button>`).join("")}</div></div>`;
+    return `${top}<div class="welcome"><h2>${proj().preview ? "What should we build?" : proj().program ? "What should it do?" : "What needs doing?"}</h2>${none}<div class="ideas">${SUGGEST[proj().preview ? "page" : proj().program ? "program" : "code"].map((x) => `<button class="btn" data-act="idea">${esc(x)}</button>`).join("")}</div></div>`;
   }
 
   function menuHtml() {
@@ -256,6 +293,17 @@
       if (!s.versions) return '<p class="soft">Loading…</p>';
       const when = (at) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
       return `<ul class="list">${s.versions.map((v, i) => `<li><div>${esc(v.title)}<small>${i === 0 ? "This is your project now" : esc(when(v.at))}</small></div>${i === 0 ? "" : `<button class="btn" data-act="back" data-v="${esc(v.id)}" ${s.working ? "disabled" : ""}>Go back to this</button>`}</li>`).join("")}</ul>`;
+    }
+    if (s.tab === "run") {
+      const o = s.out;
+      const shown = s.running ? '<p class="soft">Running…</p>' : !o ? `<p class="soft">Press Run to start ${esc(proj().entry || "your program")} and see what it prints. It runs the version that was last saved.</p>`
+        : `<pre class="out" tabindex="0">${o.output ? esc(o.output) : '<span class="soft">It printed nothing.</span>'}</pre><p class="${o.ok ? "soft" : "error"}">${esc(o.ended || `Finished in ${o.seconds} s.`)}</p>${o.ok ? "" : '<button class="btn" data-act="fixrun">Ask for a fix</button>'}`;
+      return `<div class="pane"><form id="runform"><label for="run-input">What to type in, if it asks for anything<small>One answer on each line. It is all given to the program at the start.</small></label><textarea class="field" id="run-input" rows="3"></textarea><button class="btn main" type="submit" ${s.running ? "disabled" : ""}>Run</button></form><div class="result" aria-live="polite">${shown}</div></div>`;
+    }
+    if (s.tab === "code") {
+      if (!s.files) return '<p class="soft">Loading…</p>';
+      if (s.files.length === 0) return '<p class="soft">Nothing has been saved yet.</p>';
+      return `<div class="pane"><label class="sr" for="file-pick">File</label><select class="field" id="file-pick">${s.files.map((f) => `<option value="${esc(f.path)}" ${f.path === s.file ? "selected" : ""}>${esc(f.path)}</option>`).join("")}</select>${s.fileWhy ? `<p class="soft">${esc(s.fileWhy)}</p>` : s.fileText === null ? '<p class="soft">Loading…</p>' : `<pre class="out code" tabindex="0">${esc(s.fileText) || " "}</pre>`}</div>`;
     }
     return `<div class="frame ${s.device}"><iframe id="preview" title="Your project, working" sandbox="allow-scripts allow-forms allow-modals"></iframe></div>`;
   }
@@ -324,7 +372,8 @@
       drawn.clear();
     }
     const p = proj();
-    const look = !!p.preview;
+    const look = !!p.preview || !!p.program;
+    if (look && !tabsOf(p).some((t) => t[0] === s.tab)) s.tab = tabsOf(p)[0][0];
     const el = $("shell");
     el.dataset.look = look ? "yes" : "no";
     el.dataset.side = look ? s.side : "chat";
@@ -357,10 +406,10 @@
     send.innerHTML = s.working ? icon("stop") : icon("up");
     send.setAttribute("aria-label", s.working ? "Stop" : "Send");
     send.disabled = !s.working && (s.busy || $("input").value.trim().length === 0);
-    $("fine").textContent = chat ? "Answers can be wrong, and it cannot look things up online. Free models may keep what you write, so leave private details out." : s.busy && !s.working ? "Another project is being worked on. This one can start when it finishes." : p.preview ? "Check names, prices and phone numbers before you share your page." : p.verify ? `Checked by ${p.verify.join(", ")} before you see it.` : "";
+    $("fine").textContent = chat ? "Answers can be wrong, and it cannot look things up online. Free models may keep what you write, so leave private details out." : s.busy && !s.working ? "Another project is being worked on. This one can start when it finishes." : p.preview ? "Check names, prices and phone numbers before you share your page." : p.program ? "Each change is checked by running its tests. Run it yourself to see that it does what you meant." : p.verify ? `Checked by ${p.verify.join(", ")} before you see it.` : "";
 
     if (!look) return;
-    redraw("tabs", [["preview", "Preview"], ...(p.managed ? [["versions", "Versions"]] : [])].map((x) => `<button data-act="tab" data-t="${x[0]}" aria-pressed="${s.tab === x[0]}">${x[1]}</button>`).join(""));
+    redraw("tabs", tabsOf(p).map((x) => `<button data-act="tab" data-t="${x[0]}" aria-pressed="${s.tab === x[0]}">${x[1]}</button>`).join(""));
     redraw("tools", s.tab === "preview" ? `<button class="icon desk-only" data-act="device" aria-label="Show it on a ${s.device === "phone" ? "computer" : "phone"}">${icon(s.device === "phone" ? "desk" : "phone")}</button><button class="icon" data-act="reload" aria-label="Start the preview again">${icon("again")}</button>` : "");
     redraw("stage", lookHtml());
     const frame = $("preview");
@@ -510,10 +559,11 @@
     const title = $("np-title").value.trim();
     const idea = $("np-idea").value.trim();
     const allowFree = $("np-free").checked;
+    const kind = (document.querySelector("input[name=np-kind]:checked") || {}).value || "page";
     Object.assign(s, { creating: true, newError: "" });
     drawNew();
     try {
-      const made = await call("POST", "/api/new", { title, allowFree });
+      const made = await call("POST", "/api/new", { title, allowFree, kind });
       await loadProjects();
       s.creating = false;
       if (dlg.open) dlg.close();
@@ -523,7 +573,7 @@
   }
   /** The form lives in a dialog once there are projects, and in the page before that. */
   function drawNew() {
-    if (dlg.open && $("new-project")) { const kept = [$("np-title").value, $("np-idea").value, $("np-free").checked]; $("dlg-body").innerHTML = startForm(); $("np-title").value = kept[0]; $("np-idea").value = kept[1]; $("np-free").checked = kept[2]; }
+    if (dlg.open && $("new-project")) { const kept = [$("np-title").value, $("np-idea").value, $("np-free").checked, (document.querySelector("input[name=np-kind]:checked") || {}).id]; $("dlg-body").innerHTML = startForm(); $("np-title").value = kept[0]; $("np-idea").value = kept[1]; $("np-free").checked = kept[2]; if ($(kept[3])) $(kept[3]).checked = true; }
     else render();
   }
 
@@ -583,7 +633,18 @@
         render();
       } catch (err) { s.newError = err.message; show("Delete my account", leaveHtml()); }
     } else if (e.target.id === "new-project") create();
-    else if (e.target.id === "blanks") {
+    else if (e.target.id === "runform") {
+      if (s.running) return;
+      const asked = s.project;
+      Object.assign(s, { running: true, out: null });
+      render();
+      let out;
+      try { out = await call("POST", "/api/exec", { project: asked, input: $("run-input").value }); }
+      catch (err) { out = { output: "", ended: err.message, ok: false, seconds: 0 }; }
+      if (asked !== s.project) return;
+      Object.assign(s, { running: false, out });
+      render();
+    } else if (e.target.id === "blanks") {
       const given = [...e.target.querySelectorAll("input")].filter((i) => i.value.trim()).map((i) => `${i.dataset.name}: ${i.value.trim()}`);
       if (given.length) send("run", `Fill in these details on the page, replacing their placeholders: ${given.join("; ")}. Leave any other placeholder as it is.`);
     } else if (e.target.id === "composer") {
@@ -603,8 +664,9 @@
     switch (d.act) {
       case "menu": s.menu = !s.menu; render(); return;
       case "mode": Object.assign(s, { mode: d.m, photo: d.photo === "1", menu: false }); render(); $("input").focus(); return;
-      case "side": s.side = d.s; if (d.t) { s.tab = d.t; if (d.t === "versions") { s.versions = null; loadVersions(); } } render(); return;
-      case "tab": s.tab = d.t; if (s.tab === "versions") { s.versions = null; loadVersions(); } render(); return;
+      case "side": s.side = d.s; if (d.t) showTab(d.t); render(); return;
+      case "tab": showTab(d.t); render(); return;
+      case "fixrun": return say(`When I ran the program it did this:\n${(s.out.output || "").slice(-1500)}\n${s.out.ended}\nPlease fix it.`);
       case "device": s.device = s.device === "phone" ? "wide" : "phone"; render(); return;
       case "reload": s.previewN += 1; s.told = ""; render(); return;
       case "dismiss": s.problem = ""; s.notice = ""; render(); return;
@@ -679,6 +741,8 @@
     e.target.style.height = Math.min(e.target.scrollHeight, 200) + "px";
     $("send").disabled = !s.working && (s.busy || e.target.value.trim().length === 0);
   });
+
+  document.addEventListener("change", (e) => { if (e.target.id === "file-pick") loadFile(e.target.value); });
 
   // A previewed page says when something in it breaks. It is the page talking, so it is shown as words and nothing more.
   window.addEventListener("message", (e) => {

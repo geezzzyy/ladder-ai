@@ -213,3 +213,22 @@ a.btn { color: inherit; text-decoration: none; }
 .text th { font-weight: 600; white-space: nowrap; }
 /* Words in a cell stay whole: a narrow table scrolls sideways before it breaks a word in two. */
 .text th, .text td { overflow-wrap: normal; word-break: normal; min-width: 6em; }
+
+/* Choosing what a new project is. */
+.kinds { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.kinds legend { padding: 0 0 4px; font-weight: 600; font-size: 15px; }
+.kinds label { display: flex; gap: 10px; align-items: flex-start; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; font-weight: 500; cursor: pointer; }
+.kinds label:has(:checked) { border-color: var(--brand); background: var(--tint); }
+.kinds input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--brand); flex: none; }
+.kinds small { display: block; color: var(--soft); font-size: 13px; font-weight: 400; }
+
+/* Running a program, and reading its code. */
+.pane { width: 100%; max-width: 760px; height: 100%; align-self: start; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.pane form { display: grid; gap: 6px; }
+.pane form label { font-weight: 600; font-size: 15px; }
+.pane form small { display: block; color: var(--soft); font-size: 13px; font-weight: 400; }
+.pane form .btn { justify-self: start; }
+.pane .result { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; align-items: flex-start; }
+.pane select.field { flex: none; }
+.out { width: 100%; margin: 0; padding: 12px 14px; flex: 1; min-height: 80px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.out.code { white-space: pre; overflow-wrap: normal; tab-size: 4; }

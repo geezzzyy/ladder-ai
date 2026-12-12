@@ -45,6 +45,8 @@ export interface ProjectConfig {
   managed?: boolean;
   /** The name as the person wrote it ("Mama's Kitchen"). The key it is filed under is a plainer form that never changes. */
   title?: string;
+  /** Set for a program ladder started: which language it is, and so how it is run. Left out for web pages and for folders brought from elsewhere. */
+  kind?: "python" | "node";
 }
 
 export interface EndpointModel {

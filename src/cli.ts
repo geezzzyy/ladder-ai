@@ -24,6 +24,8 @@ import { openPullRequest } from "./pr.js";
 import { killAllChildren } from "./proc.js";
 import { reserve, reservedByOthers } from "./reserve.js";
 import { sandboxAvailable, sandboxHelp, writeSandbox } from "./sandbox.js";
+import { runProgram } from "./exec.js";
+import { isProgramKind, PROGRAMS } from "./kinds.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
 import { buildDrawPrompt, findDrawings, findPicture, HOW_MANY, keepPictures, makePhotos, PhotoError, putInProject, type Picture } from "./pictures.js";
 import { createLadderServer, type AccountsOptions, type Space } from "./serve.js";
@@ -68,6 +70,8 @@ const HELP = `ladder — try coding tasks on the cheapest model first; move up o
   ladder logout                                    forget the saved OpenRouter key
   ladder status [--path <folder>]                  project, spend and results waiting, for a folder
   ladder new "<name>" [--allow-free]               start a new web project; nothing needs to exist first
+  ladder new "<name>" --kind python|javascript     start a program instead: it comes with a test, and needs nothing installed
+  ladder exec <project> [--input "<text>"]         run that program, sealed off, and show what it prints
   ladder add <path> [--name <n>] [--allow-free]    register a project (detects its checks)
                                                    --init: the folder is not in git yet; let ladder look after its history
   ladder allow-free <project> [--off]              let free models see this project's code, or stop them
@@ -592,14 +596,30 @@ function cmdAllowFree(args: string[], json: boolean): void {
 /** Starts a project from nothing but a name. */
 async function cmdNew(args: string[], json: boolean): Promise<void> {
   const allowFree = bool(args, "--allow-free");
+  const asked = flag(args, "--kind") ?? "page";
+  const kind = asked === "javascript" ? "node" : asked;
+  if (kind !== "page" && !isProgramKind(kind)) throw new Error("--kind must be page, python or javascript");
   const title = args.join(" ").trim();
-  if (title.length === 0) throw new Error('usage: ladder new "<name>" [--allow-free]');
+  if (title.length === 0) throw new Error('usage: ladder new "<name>" [--kind page|python|javascript] [--allow-free]');
   const projects = loadProjects(PATHS.projects);
-  const made = await createProject(title, projectsFolder(), (n) => projects[n] !== undefined);
-  saveProjects(PATHS.projects, { ...loadProjects(PATHS.projects), [made.name]: { path: made.path, verify: [OPENS_CHECK], allowFree, managed: true, title: title.replace(/\s+/g, " ") } });
-  if (json) { emitJson({ type: "created", name: made.name, allowFree }); return; }
+  const made = await createProject(title, projectsFolder(), (n) => projects[n] !== undefined, kind);
+  const checks = kind === "page" ? { verify: [OPENS_CHECK] } : { verify: PROGRAMS[kind].verify, kind };
+  saveProjects(PATHS.projects, { ...loadProjects(PATHS.projects), [made.name]: { path: made.path, ...checks, allowFree, managed: true, title: title.replace(/\s+/g, " ") } });
+  if (json) { emitJson({ type: "created", name: made.name, allowFree, kind }); return; }
   out(`Created "${made.name}" in ${made.path}`);
   out(`Next: ladder run ${made.name} "Describe what you want to build"`);
+  if (kind !== "page") out(`      ladder exec ${made.name}        (runs it and shows what it prints)`);
+}
+
+/** Runs a program project once, sealed off, and shows what it printed. */
+async function cmdExec(config: Config, args: string[], json: boolean): Promise<void> {
+  const input = flag(args, "--input") ?? process.env.LADDER_EXEC_INPUT ?? "";
+  if (args[0] === undefined) throw new Error('usage: ladder exec <project> [--input "<what to type in>"]');
+  const [name, project] = findProject(loadProjects(PATHS.projects), args[0]);
+  const done = await runProgram(name, project, config, PATHS, input);
+  if (json) { emitJson({ type: "ran", ...done }); return; }
+  if (done.output.length > 0) out(done.output);
+  if (done.ended.length > 0) { process.stderr.write(done.ended + "\n"); process.exitCode = 1; }
 }
 
 async function cmdAdd(args: string[], json: boolean): Promise<void> {
@@ -1039,6 +1059,7 @@ async function main(): Promise<boolean> {
       case "run": await cmdRun(config, rest, json, threadId, "run"); return json;
       case "ask": await cmdRun(config, rest, json, threadId, "ask"); return json;
       case "chat": await cmdChat(config, rest, json, threadId); return json;
+      case "exec": await cmdExec(config, rest, json); return json;
       case "plan": await cmdRun(config, rest, json, threadId, "plan"); return json;
       case "picture": await cmdRun(config, rest, json, undefined, "picture"); return json;
       case "status": await cmdStatus(config, rest, json); return json;

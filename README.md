@@ -59,6 +59,30 @@ takes the last one back out, `ladder versions` lists them all, and
 `ladder back <project> --to <version>` returns to any of them. To choose where
 new projects go, set `LADDER_PROJECTS_DIR`.
 
+### Programs, not only pages
+
+```bash
+ladder new "Class Marks" --kind python --allow-free    # or --kind javascript
+ladder run class-marks "Read marks from the input, one on each line, and print the average"
+ladder exec class-marks --input "72
+45
+90"                                                    # runs it and shows what it prints
+```
+
+A program starts with one small working example and one test, and needs
+nothing installed beyond Python 3 or Node.js themselves. Every change must
+pass the program's tests before it is kept, and the model is asked to add
+tests for what it builds.
+
+`ladder exec` runs the version that was last saved, the same way checks are
+run: on a throwaway copy, inside the sandbox, with no network and none of your
+keys, and for at most 20 seconds. What is typed in is given to the program all
+at once, so it cannot hold a back-and-forth conversation. Programs that need
+packages (pip, npm) are not supported yet.
+
+In the web app, choose **A Python program** or **A JavaScript program** when
+starting a project. **Run** shows what it prints, and **Code** shows its files.
+
 ### Pictures
 
 ```bash
@@ -298,6 +322,7 @@ What to know before using it:
 - The projects and the work stay on the computer running `ladder serve`. The page is only a remote control.
 - With `--host 0.0.0.0` the connection is **not encrypted**. Use it on a network you trust, never on public Wi-Fi.
 - One task runs at a time.
+- **Code** shows the saved files of any project Ladder AI looks after, to read. Editing them by hand is done on your own computer: download the project.
 - Conversations are kept on the computer running `ladder serve` (in `~/.ladder/feeds`), not in the browser. Each project has one conversation, shared by every paired device.
 - **Chat** is one more conversation, about no project. It is kept the same way, and **Start a new chat** deletes it.
 - The preview shows plain web pages (HTML, CSS and JavaScript). Projects that need a build step or a server of their own cannot be previewed yet.

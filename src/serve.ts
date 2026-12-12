@@ -13,6 +13,9 @@ import { chargedIn, placeOf, PLACES, UNITS_PER_MAJOR, UNITS_PER_PAYABLE } from "
 import { findPicture, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
 import { CHAT } from "./starter.js";
+import { RUN_INPUT_CHARS, RUN_SECONDS } from "./exec.js";
+import { isProgramKind, PROGRAMS } from "./kinds.js";
+import { isSecretFile } from "./workspace.js";
 import { currentVersion, filesAt, MAX_DOWNLOAD_BYTES, readBlob, REPORT_REASONS, sendSite, siteNameProblem, SiteProblem, writeZip, type Site, type Sites } from "./sites.js";
 import type { AttemptRecord, ProjectConfig } from "./types.js";
 
@@ -150,6 +153,10 @@ interface Who { id: string; space: Space; account?: Account; token: string }
 const MAX_PREVIEWS = 200;
 /** Each project can hold as much as one job may write, so a person's projects are counted. */
 const MAX_PROJECTS_EACH = 12;
+/** How often one person may run a program in an hour. A run costs no model money, but it does take this machine's time. */
+const MAX_EXECS_PER_HOUR = 120;
+const MAX_FILES_LISTED = 300;
+const MAX_FILE_SHOWN = 200 * 1024;
 const SIGN_INS_PER_HOUR = 12;
 const REPORTS_PER_HOUR = 5;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
@@ -299,6 +306,9 @@ export function createLadderServer(opts: ServeOptions): Server {
    * preview.ts), so knowing its address is what lets it be fetched: the
    * address is as hard to guess as a password, and is only told to a paired device.
    */
+  /** Who is running a program now, and when each person last did. */
+  const executing = new Set<string>();
+  const executed = new Map<string, number[]>();
   const previews = new Map<string, { owner: string; project: string; run: string | undefined }>();
   const previewToken = (who: Who, name: string, runId: string | undefined): string => {
     for (const [t, p] of previews) if (p.owner === who.id && p.project === name && p.run === runId) return t;
@@ -363,9 +373,9 @@ export function createLadderServer(opts: ServeOptions): Server {
   };
 
   /** Runs a ladder command that answers with one JSON object on its last line. */
-  const cliJson = (space: Space, args: string[], timeoutMs = 120_000): Promise<Record<string, unknown>> =>
+  const cliJson = (space: Space, args: string[], timeoutMs = 120_000, extraEnv: Record<string, string> = {}): Promise<Record<string, unknown>> =>
     new Promise((resolve, reject) => {
-      execFile(opts.cli.cmd, [...opts.cli.pre, ...args], { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", env: { ...process.env, ...space.env } }, (err, stdout, stderr) => {
+      execFile(opts.cli.cmd, [...opts.cli.pre, ...args], { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", env: { ...process.env, ...space.env, ...extraEnv } }, (err, stdout, stderr) => {
         try {
           const parsed = JSON.parse(stdout.trim().split("\n").pop() ?? "") as Record<string, unknown>;
           if (parsed.type === "error") reject(new Error(String(parsed.message)));
@@ -384,7 +394,7 @@ export function createLadderServer(opts: ServeOptions): Server {
 
   /** A saved result with the machine's folder layout left out: the browser has no use for it. */
   const publicResult = (r: SavedResult): object => ({ runId: r.runId, project: r.project, task: r.task, model: r.model, costUsd: r.costUsd, seconds: r.seconds, at: r.at, files: r.files, alteredTests: r.alteredTests, alteredCheckConfig: r.alteredCheckConfig, applied: r.applied, prUrl: r.prUrl ?? null, checkedBy: r.checkedBy ?? "tests", hasPicture: r.picturePath !== undefined, summary: r.summary ?? "", blanks: r.blanks ?? [] });
-  const publicProject = (name: string, p: ProjectConfig): object => ({ name, title: p.title ?? name, allowFree: p.allowFree, verify: p.verify.map(checkName), preview: p.verify.includes(OPENS_CHECK), managed: p.managed === true });
+  const publicProject = (name: string, p: ProjectConfig): object => ({ name, title: p.title ?? name, allowFree: p.allowFree, verify: p.verify.map(checkName), preview: p.verify.includes(OPENS_CHECK), managed: p.managed === true, ...(p.kind !== undefined && p.managed === true ? { program: PROGRAMS[p.kind].label, entry: PROGRAMS[p.kind].entry } : {}) });
 
   /** What the person is shown about money they asked to have back: a request that is waiting, or what became of the last one. */
   const refundNews = (id: string): object => {
@@ -586,6 +596,19 @@ export function createLadderServer(opts: ServeOptions): Server {
     }
     if (route === "GET /api/status" && url.searchParams.get("project") === CHAT) return send(res, 200, { ...(await cliJson(space, ["status", "--json", "--path", "/"])), project: { name: CHAT, title: "Chat", chat: true }, pending: [], busy: false });
     if (route === "GET /api/feed" && url.searchParams.get("project") === CHAT) return send(res, 200, { turns: feeds.turns(CHAT).slice(-60), busy: false, working: jobs.has(keyOf(CHAT)) });
+    if (route === "GET /api/files" || route === "GET /api/file") {
+      // The code as it was last saved, to read. Taken from the project's history, so a half-finished change is never shown.
+      const found = project(space, url.searchParams.get("project"));
+      if (!found || found[0] === CHAT) return send(res, 404, { error: "No such project." });
+      const files = (await filesAt(found[1].path, await currentVersion(found[1].path))).filter((f) => !isSecretFile(f.path));
+      if (route === "GET /api/files") return send(res, 200, { files: files.slice(0, MAX_FILES_LISTED).map((f) => ({ path: f.path, size: f.size })), more: Math.max(0, files.length - MAX_FILES_LISTED) });
+      const file = files.find((f) => f.path === url.searchParams.get("path"));
+      if (!file) return send(res, 404, { error: "No such file." });
+      if (file.size > MAX_FILE_SHOWN) return send(res, 200, { text: null, why: "This file is too big to show here. Download the project to open it." });
+      const bytes = await readBlob(found[1].path, file);
+      if (bytes.includes(0)) return send(res, 200, { text: null, why: "This is not a text file (a picture, perhaps). Download the project to open it." });
+      return send(res, 200, { text: bytes.toString("utf8") });
+    }
     if (route === "GET /api/status") {
       const found = project(space, url.searchParams.get("project"));
       if (!found) return send(res, 404, { error: "No such project." });
@@ -688,7 +711,9 @@ export function createLadderServer(opts: ServeOptions): Server {
       const title = typeof body.title === "string" ? body.title.trim() : "";
       if (title.length === 0 || title.length > 80 || title.startsWith("-")) return send(res, 400, { error: "Give the project a name (up to 80 characters)." });
       if (accounts !== undefined && Object.keys(space.projects()).filter((n) => n !== CHAT).length >= MAX_PROJECTS_EACH) return send(res, 400, { error: `You can have up to ${MAX_PROJECTS_EACH} projects here.` });
-      const made = await cliJson(space, ["new", "--json", title, ...(body.allowFree === true ? ["--allow-free"] : [])]);
+      const kind = body.kind === undefined || body.kind === "page" ? [] : isProgramKind(body.kind) ? ["--kind", body.kind] : undefined;
+      if (kind === undefined) return send(res, 400, { error: "Choose a web page, a Python program or a JavaScript program." });
+      const made = await cliJson(space, ["new", "--json", title, ...kind, ...(body.allowFree === true ? ["--allow-free"] : [])]);
       return send(res, 200, { name: made.name });
     }
     if (route === "POST /api/chat" || route === "POST /api/chat/clear") {
@@ -711,6 +736,27 @@ export function createLadderServer(opts: ServeOptions): Server {
       return send(res, 200, { id: turn.id });
     }
     if (!found || found[0] === CHAT) return send(res, 404, { error: "No such project." });
+
+    if (route === "POST /api/exec") {
+      // Running a program costs no model money, but it does cost this machine's time: one at a time each, and not without end.
+      if (found[1].kind === undefined || found[1].managed !== true) return send(res, 400, { error: "Only a program made here can be run." });
+      const input = typeof body.input === "string" ? body.input : "";
+      if (input.length > RUN_INPUT_CHARS) return send(res, 400, { error: `The input is too long; use up to ${RUN_INPUT_CHARS.toLocaleString("en")} characters.` });
+      if (executing.has(who.id)) return send(res, 409, { error: "Your program is already running. Wait for it to finish." });
+      if (executing.size >= limit) return send(res, 429, { error: "Many programs are being run right now. Try again in a moment." });
+      const hourAgo = Date.now() - 3_600_000;
+      const mine = (executed.get(who.id) ?? []).filter((at) => at > hourAgo);
+      if (mine.length >= MAX_EXECS_PER_HOUR) return send(res, 429, { error: `You can run a program ${MAX_EXECS_PER_HOUR} times an hour here. Try again later.` });
+      executed.set(who.id, [...mine, Date.now()]);
+      executing.add(who.id);
+      try {
+        // What is typed in goes by the environment, never as an argument, so no input can be read as an option.
+        const done = await cliJson(space, ["exec", "--json", found[0]], (RUN_SECONDS + 40) * 1000, { LADDER_EXEC_INPUT: input });
+        return send(res, 200, { output: String(done.output ?? ""), ended: String(done.ended ?? ""), ok: done.ok === true, seconds: Number(done.seconds) || 0 });
+      } finally {
+        executing.delete(who.id);
+      }
+    }
 
     if (route === "POST /api/run") {
       if (jobs.has(keyOf(found[0]))) return send(res, 409, { error: "This project is already being worked on. Wait for it or stop it first." });

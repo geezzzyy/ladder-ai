@@ -47,7 +47,7 @@ say() { printf '\n== %s\n' "$1"; }
 say "Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl gnupg git bubblewrap chromium caddy sqlite3 ufw rsync >/dev/null
+apt-get install -y -qq ca-certificates curl gnupg git bubblewrap chromium caddy sqlite3 ufw rsync python3 >/dev/null
 if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 22 ]; then
   # Debian 12's own Node is too old; this is NodeSource's package source, checked against its signing key.
   mkdir -p /etc/apt/keyrings

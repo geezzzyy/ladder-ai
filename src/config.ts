@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { isProgramKind } from "./kinds.js";
 import { dirname, isAbsolute } from "node:path";
 import { DEFAULT_LIMITS, type JobLimits } from "./limits.js";
 import type { Config, Endpoint, Hosted, ProjectConfig, Tier } from "./types.js";
@@ -225,6 +226,7 @@ export function parseProjects(raw: unknown): Record<string, ProjectConfig> {
       linkNodeModules: p.linkNodeModules === true,
       ...(p.managed === true ? { managed: true } : {}),
       ...(typeof p.title === "string" && p.title.trim().length > 0 ? { title: p.title.trim().slice(0, 80) } : {}),
+      ...(isProgramKind(p.kind) ? { kind: p.kind } : {}),
     };
   }
   return projects;

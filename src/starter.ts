@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { PROGRAMS, type ProjectKind } from "./kinds.js";
 import { baseEnv } from "./proc.js";
 
 /**
@@ -74,8 +75,8 @@ export function projectsFolder(): string {
   return process.env.LADDER_PROJECTS_DIR ?? join(homedir(), "ladder-projects");
 }
 
-/** Creates a small web project, ready for its first task. `taken` are names already in use. */
-export async function createProject(title: string, parent: string, taken: (name: string) => boolean): Promise<{ name: string; path: string }> {
+/** Creates a small project, ready for its first task: a web page unless a kind of program is asked for. `taken` are names already in use. */
+export async function createProject(title: string, parent: string, taken: (name: string) => boolean, kind: ProjectKind = "page"): Promise<{ name: string; path: string }> {
   const clean = title.trim().replace(/\s+/g, " ");
   if (clean.length === 0) throw new Error("give the project a name");
   if (clean.length > 80) throw new Error("that name is too long; use up to 80 characters");
@@ -85,9 +86,14 @@ export async function createProject(title: string, parent: string, taken: (name:
   const path = join(parent, name);
   mkdirSync(parent, { recursive: true });
   mkdirSync(path); // Not recursive: if something appeared here meanwhile, fail rather than write into it.
-  writeFileSync(join(path, "index.html"), starterPage(clean));
-  writeFileSync(join(path, "style.css"), STARTER_CSS);
-  writeFileSync(join(path, ".gitignore"), GITIGNORE);
+  if (kind === "page") {
+    writeFileSync(join(path, "index.html"), starterPage(clean));
+    writeFileSync(join(path, "style.css"), STARTER_CSS);
+    writeFileSync(join(path, ".gitignore"), GITIGNORE);
+  } else {
+    for (const [file, text] of Object.entries(PROGRAMS[kind].files(clean))) writeFileSync(join(path, file), text);
+    writeFileSync(join(path, ".gitignore"), GITIGNORE + PROGRAMS[kind].ignore);
+  }
   await git(path, "init", "-q", "-b", "main");
   await savePoint(path, "Start of the project");
   return { name, path: realpathSync(path) };

@@ -6,6 +6,7 @@ import type { FreeQuota } from "./catalog.js";
 import { appendAttempt, freeOpenRouterRequestsToday, readLedger, spentToday, statsFor } from "./ledger.js";
 import { jobLimits } from "./config.js";
 import { limitsUnavailable, type JobLimits } from "./limits.js";
+import { PROGRAMS, type ProgramKind } from "./kinds.js";
 import { reserve, reservedByOthers } from "./reserve.js";
 import { freeQuotaHeadroom, plan, STANDBY, type Skipped } from "./router.js";
 import { sandboxAvailable, sandboxHelp, writeSandbox } from "./sandbox.js";
@@ -371,9 +372,10 @@ export function buildPlanPrompt(task: string, history: string): string {
   ].join("\n"));
 }
 
-export function buildPrompt(task: string, checks: string[], failure?: { command: string; output: string }, history = ""): string {
+export function buildPrompt(task: string, checks: string[], failure?: { command: string; output: string }, history = "", kind?: ProgramKind): string {
   const commands = commandsIn(checks);
   const rules = [
+    ...(kind !== undefined ? [PROGRAMS[kind].rules] : []),
     ...(commands.length > 0 ? [`When you are finished these commands must pass: ${commands.map((c) => `\`${c}\``).join(", ")}. Run them to check your work.`, "Do not delete, skip or weaken existing tests to make them pass."] : []),
     ...(checks.includes(OPENS_CHECK) ? [PAGE_RULES] : []),
     "You cannot install packages or use the network. Keep the change focused on the task.",
@@ -566,7 +568,7 @@ async function runTaskReserved(input: TaskInput): Promise<TaskResult> {
         const res = await runAgent({
           model: cand.model,
           dir: ws.dir,
-          prompt: buildPrompt(task, project.verify, failure, priors.history),
+          prompt: buildPrompt(task, project.verify, failure, priors.history, project.kind),
           configPath,
           verifyCommands: commandsIn(project.verify),
           timeoutMs: config.attemptTimeoutMinutes * 60_000,
