@@ -46,3 +46,7 @@ file. Before they are used:
   policy and the setting agree.
 - **"You may not hide the report line."** The service cannot enforce this:
   a page's own styles can hide it. It is a rule to act on when reported.
+- **A second payment company.** The drafts name Paystack as the only company
+  that takes payments. If `otherPayments` is switched on, name that company
+  in the terms ("Paying") and in the privacy policy's table of who receives
+  what, before anyone pays through it.

@@ -169,6 +169,15 @@ export interface Hosted {
   chargeUsd?: boolean;
   /** The amounts offered in dollars. */
   topUpUsd: number[];
+  /**
+   * A second company to take payments from people outside `paystackCountries`, so that the service does not
+   * rest on Paystack alone. Needs chargeUsd. Left out: everyone pays through Paystack.
+   */
+  otherPayments?: string;
+  /** The amounts that second company offers, in dollars. Larger at the bottom: such companies take a fixed fee from every payment. */
+  topUpUsdOther: number[];
+  /** Country codes whose people pay through Paystack when there is a second company. Left out: Africa. */
+  paystackCountries?: string[];
   /** Where the terms of use and the privacy policy can be read; shown on the sign-in screen. */
   termsUrl?: string;
   privacyUrl?: string;

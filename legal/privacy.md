@@ -37,7 +37,8 @@ cannot make them obey. People who visit a published site or report one do
 not need an account, and we keep nothing about them beyond the report itself.
 
 We do not keep your card or bank details: you give those to Paystack, not to
-us. We do not ask for your name, phone number, age or location.
+us. We do not ask for your name, phone number or age, or for where you are beyond
+the country.
 
 **In your own browser** we store one cookie, which keeps you signed in and
 cannot be read by any other site, and a note of which project you last

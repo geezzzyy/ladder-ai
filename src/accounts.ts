@@ -103,6 +103,8 @@ export class Accounts {
     // Added after the first version: a file made before it gains the column here.
     this.db.exec("CREATE TABLE IF NOT EXISTS refunds (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL REFERENCES accounts(id), kobo INTEGER NOT NULL CHECK (kobo > 0), sent_kobo INTEGER NOT NULL DEFAULT 0, asked_at INTEGER NOT NULL, settled_at INTEGER, outcome TEXT, note TEXT NOT NULL DEFAULT '')");
     if (!(this.db.prepare("PRAGMA table_info(payments)").all() as { name: string }[]).some((c) => c.name === "refunded_kobo")) this.db.exec("ALTER TABLE payments ADD COLUMN refunded_kobo INTEGER NOT NULL DEFAULT 0");
+    // Which company took each payment, and its own name for it. Every payment made before there was a choice went through Paystack.
+    if (!(this.db.prepare("PRAGMA table_info(payments)").all() as { name: string }[]).some((c) => c.name === "rail")) this.db.exec("ALTER TABLE payments ADD COLUMN rail TEXT NOT NULL DEFAULT 'paystack'; ALTER TABLE payments ADD COLUMN provider_ref TEXT");
     const columns = (this.db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes("deleted_at")) this.db.exec("ALTER TABLE accounts ADD COLUMN deleted_at INTEGER");
     if (!columns.includes("currency")) this.db.exec("ALTER TABLE accounts ADD COLUMN currency TEXT NOT NULL DEFAULT 'NGN'; ALTER TABLE accounts ADD COLUMN country TEXT;");
@@ -279,31 +281,37 @@ export class Accounts {
    * Notes that a person has set out to pay this much, and returns the reference the payment will carry.
    * Throws TooSoon for someone starting payments over and over.
    */
-  startPayment(accountId: string, kobo: number): string {
+  startPayment(accountId: string, kobo: number, rail = "paystack"): string {
     if (!Number.isInteger(kobo) || kobo <= 0) throw new Error("a payment must be a whole number of kobo, more than zero");
     const now = this.now();
     const recent = (this.db.prepare("SELECT COUNT(*) AS n FROM payments WHERE account_id = ? AND started_at > ?").get(accountId, now - 3_600_000) as { n: number }).n;
     if (recent >= PAYMENTS_PER_HOUR) throw new TooSoon("Too many payments have been started. Try again in an hour.");
     const ref = `ladder-${randomBytes(12).toString("hex")}`;
-    this.db.prepare("INSERT INTO payments (ref, account_id, kobo, started_at) VALUES (?, ?, ?, ?)").run(ref, accountId, kobo, now);
+    this.db.prepare("INSERT INTO payments (ref, account_id, kobo, started_at, rail) VALUES (?, ?, ?, ?, ?)").run(ref, accountId, kobo, now, rail);
     return ref;
   }
 
+  /** Keeps the payment company's own name for a payment, which it is asked for by later. */
+  setProviderRef(ref: string, providerRef: string): void {
+    this.db.prepare("UPDATE payments SET provider_ref = ? WHERE ref = ? AND paid_at IS NULL").run(providerRef.slice(0, 200), ref);
+  }
+
   /** A payment this server started: whose it is, how much it was for, and whether it has been added yet. */
-  payment(ref: string): { accountId: string; kobo: number; added: boolean; currency: Charged } | undefined {
-    const r = this.db.prepare("SELECT p.account_id, p.kobo, p.paid_at, a.currency FROM payments p JOIN accounts a ON a.id = p.account_id WHERE p.ref = ?").get(ref) as { account_id: string; kobo: number; paid_at: number | null; currency: string } | undefined;
-    return r && { accountId: r.account_id, kobo: r.kobo, added: r.paid_at !== null, currency: r.currency === "USD" ? "USD" : "NGN" };
+  payment(ref: string): { accountId: string; kobo: number; added: boolean; currency: Charged; rail: string; providerRef?: string } | undefined {
+    const r = this.db.prepare("SELECT p.account_id, p.kobo, p.paid_at, p.rail, p.provider_ref, a.currency FROM payments p JOIN accounts a ON a.id = p.account_id WHERE p.ref = ?").get(ref) as { account_id: string; kobo: number; paid_at: number | null; rail: string; provider_ref: string | null; currency: string } | undefined;
+    return r && { accountId: r.account_id, kobo: r.kobo, added: r.paid_at !== null, currency: r.currency === "USD" ? "USD" : "NGN", rail: r.rail, ...(r.provider_ref !== null ? { providerRef: r.provider_ref } : {}) };
   }
 
   /**
    * Adds a payment to its owner's balance, once. Called only when the payment processor has confirmed it:
    * `paidKobo` and `currency` are what it says was paid, in the smallest amount that currency is paid in
    * (kobo, cents). Anything but the full amount, in the currency the account is charged in, adds nothing.
+   * So does word from any company but the one the payment was started with: each vouches only for its own.
    * Returns the kobo added now (0 for a repeat, an unknown reference or the wrong amount).
    */
-  confirmPayment(ref: string, paidKobo: number, currency: string): number {
+  confirmPayment(ref: string, paidKobo: number, currency: string, rail = "paystack"): number {
     const known = this.payment(ref);
-    if (known === undefined || currency !== known.currency || paidKobo * UNITS_PER_PAYABLE[known.currency] !== known.kobo) return 0;
+    if (known === undefined || rail !== known.rail || currency !== known.currency || paidKobo * UNITS_PER_PAYABLE[known.currency] !== known.kobo) return 0;
     if (!this.topUp(known.accountId, known.kobo, ref, "Top-up")) return 0;
     this.db.prepare("UPDATE payments SET paid_at = ? WHERE ref = ?").run(this.now(), ref);
     return known.kobo;
@@ -366,18 +374,18 @@ export class Accounts {
    * returns money only to the payment it came from, and never more than that payment was.
    * The parts can add up to less than was asked: money added by hand has no payment to go back to.
    */
-  refundParts(id: number, kobo: number, step = 1): { ref: string; kobo: number }[] {
+  refundParts(id: number, kobo: number, step = 1): { ref: string; kobo: number; rail: string; providerRef?: string }[] {
     const refund = this.refunds().find((r) => r.id === id);
     if (refund === undefined) return [];
-    const paid = this.db.prepare("SELECT ref, kobo - refunded_kobo AS open FROM payments WHERE account_id = ? AND paid_at IS NOT NULL AND kobo > refunded_kobo ORDER BY paid_at DESC").all(refund.accountId) as { ref: string; open: number }[];
-    const parts: { ref: string; kobo: number }[] = [];
+    const paid = this.db.prepare("SELECT ref, kobo - refunded_kobo AS open, rail, provider_ref FROM payments WHERE account_id = ? AND paid_at IS NOT NULL AND kobo > refunded_kobo ORDER BY paid_at DESC").all(refund.accountId) as { ref: string; open: number; rail: string; provider_ref: string | null }[];
+    const parts: { ref: string; kobo: number; rail: string; providerRef?: string }[] = [];
     let left = Math.min(kobo, refund.kobo - refund.sentKobo);
     for (const p of paid) {
       if (left <= 0) break;
       // Only whole payable amounts can be sent (`step` units each): a fraction of a cent stays behind and returns to the balance.
       const part = Math.floor(Math.min(left, p.open) / step) * step;
       if (part <= 0) continue;
-      parts.push({ ref: p.ref, kobo: part });
+      parts.push({ ref: p.ref, kobo: part, rail: p.rail, ...(p.provider_ref !== null ? { providerRef: p.provider_ref } : {}) });
       left -= part;
     }
     return parts;

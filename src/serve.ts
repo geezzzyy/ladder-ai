@@ -8,7 +8,7 @@ import { Accounts, cleanEmail, TooSoon, type Account } from "./accounts.js";
 import type { SavedResult } from "./engine.js";
 import { advance, Feeds, newTurn, settled, type FeedTurn } from "./feed.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
-import { paidNotice, type Payments } from "./paystack.js";
+import type { Rail } from "./rails.js";
 import { chargedIn, placeOf, PLACES, UNITS_PER_MAJOR, UNITS_PER_PAYABLE } from "./places.js";
 import { findPicture, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
@@ -65,7 +65,13 @@ export interface AccountsOptions {
   /** Removes everything in a person's space from this machine, for good. Throws if it could not. */
   erase: (accountId: string) => void;
   /** Set to let people add money: how payments are taken, and the amounts offered, in kobo. */
-  payments?: Payments & { amountsKobo: number[] };
+  payments?: Rail & { amountsKobo: number[] };
+  /**
+   * A second company that takes payments, for people outside the countries the first one is used for.
+   * It charges dollars, so it does nothing unless `usd` is set too. Its smallest amount is usually larger,
+   * because such companies take a fixed fee from every payment.
+   */
+  otherPayments?: { rail: Rail; amountsUnits: number[]; firstRailCountries: readonly string[] };
   /** Set to let people publish: each site is served at its own name under `domain`, which must not be the app's own. */
   sites?: {
     store: Sites;
@@ -232,7 +238,18 @@ export function createLadderServer(opts: ServeOptions): Server {
   const perUsd = (account: Account | undefined): number => (account?.currency === "USD" && accounts?.usd !== undefined ? accounts.usd.unitsPerUsd : (accounts?.koboPerUsd ?? 0));
   const kobo = (usd: number, account: Account | undefined): number => Math.ceil(usd * perUsd(account));
   /** The amounts this person can buy, in their units. */
-  const packs = (account: Account): number[] => (accounts?.payments === undefined ? [] : account.currency === "USD" ? (accounts.usd?.amountsUnits ?? []) : accounts.payments.amountsKobo);
+  /** Which company takes this person's payments: the second one for those outside the first one's countries, when there is a second. */
+  const railOf = (account: Account): Rail | undefined => {
+    const other = accounts?.usd !== undefined ? accounts.otherPayments : undefined;
+    return other !== undefined && account.currency === "USD" && account.country !== undefined && !other.firstRailCountries.includes(account.country) ? other.rail : accounts?.payments;
+  };
+  const railNamed = (name: string): Rail | undefined => [accounts?.payments, accounts?.otherPayments?.rail].find((r) => r !== undefined && r.name === name);
+  const packs = (account: Account): number[] => {
+    const rail = railOf(account);
+    if (rail === undefined || accounts === undefined) return [];
+    if (rail === accounts.otherPayments?.rail) return accounts.otherPayments.amountsUnits;
+    return account.currency === "USD" ? (accounts.usd?.amountsUnits ?? []) : (accounts.payments?.amountsKobo ?? []);
+  };
   /** Their own country's money, and how much of it one unit of what they are charged in is: for showing only. */
   const shown = (account: Account): object => {
     const local = placeOf(account.country)?.currency;
@@ -452,17 +469,19 @@ export function createLadderServer(opts: ServeOptions): Server {
       const name = asked.endsWith(`.${sitesOn.domain}`) ? asked.slice(0, -sitesOn.domain.length - 1) : "";
       return send(res, siteNameProblem(name) === undefined && sitesOn.store.byName(name) !== undefined ? 200 : 404, {});
     }
-    const pay = accounts?.payments;
-    if (accounts !== undefined && pay !== undefined && route === "POST /api/paystack/notice") {
-      // No session: this is Paystack's server telling ours. Its signature over the exact bytes is what proves it.
+    // Each payment company tells this server of payments at an address of its own. Paystack's keeps the one it has always had.
+    const noticeFrom = route === "POST /api/paystack/notice" ? "paystack" : /^POST \/api\/pay\/([a-z]{2,20})\/notice$/.exec(route)?.[1];
+    const teller = noticeFrom !== undefined ? railNamed(noticeFrom) : undefined;
+    if (accounts !== undefined && teller !== undefined) {
+      // No session: this is their server telling ours. Its signature over the exact bytes is what proves it.
       const raw = await readRaw(req);
-      const signature = req.headers["x-paystack-signature"];
-      if (!pay.signed(raw, typeof signature === "string" ? signature : undefined)) return send(res, 401, { error: "Not signed." });
-      const notice = paidNotice(raw);
-      if (notice !== undefined && accounts.store.confirmPayment(notice.reference, notice.kobo, notice.currency) === 0 && accounts.store.payment(notice.reference)?.added === false) {
-        process.stderr.write(`warning: Paystack reported payment ${notice.reference} as ${notice.kobo} ${notice.currency}, which is not what was asked for; nothing was added.\n`);
+      if (!teller.signed(raw, req.headers)) return send(res, 401, { error: "Not signed." });
+      const notice = teller.paid(raw);
+      // A company's word counts only for payments started with that company.
+      if (notice !== undefined && accounts.store.confirmPayment(notice.reference, notice.kobo, notice.currency, teller.name) === 0 && accounts.store.payment(notice.reference)?.added === false) {
+        process.stderr.write(`warning: ${teller.name} reported payment ${notice.reference} as ${notice.kobo} ${notice.currency}, which is not what was asked for; nothing was added.\n`);
       }
-      // Always thanked, or Paystack sends the same notice again for days.
+      // Always thanked, or the same notice is sent again for days.
       return send(res, 200, { ok: true });
     }
     if (route === "POST /api/pair") {
@@ -497,32 +516,37 @@ export function createLadderServer(opts: ServeOptions): Server {
     const feeds = feedsOf(who);
     const keyOf = (name: string): string => `${who.id}/${name}`;
 
-    if (accounts !== undefined && pay !== undefined && route === "POST /api/topup") {
+    if (accounts !== undefined && accounts.payments !== undefined && route === "POST /api/topup") {
       const amount = (await readJson(req)).kobo;
-      if (who.account === undefined || typeof amount !== "number" || !packs(who.account).includes(amount)) return send(res, 400, { error: "Choose one of the amounts offered." });
+      const pay = who.account !== undefined ? railOf(who.account) : undefined;
+      if (who.account === undefined || pay === undefined || typeof amount !== "number" || !packs(who.account).includes(amount)) return send(res, 400, { error: "Choose one of the amounts offered." });
       let ref: string;
       try {
-        ref = accounts.store.startPayment(who.id, amount);
+        ref = accounts.store.startPayment(who.id, amount, pay.name);
       } catch (err) {
         if (err instanceof TooSoon) return send(res, 429, { error: err.message });
         throw err;
       }
       try {
-        return send(res, 200, { url: await pay.start(who.account.email, amount / UNITS_PER_PAYABLE[who.account.currency], ref, `${publicUrl?.origin ?? `http://${req.headers.host ?? ""}`}/`, who.account.currency) });
+        const started = await pay.start(who.account.email, amount / UNITS_PER_PAYABLE[who.account.currency], ref, `${publicUrl?.origin ?? `http://${req.headers.host ?? ""}`}/`, who.account.currency);
+        // The person is sent to this address, so it must be a real, encrypted one.
+        if (!URL.canParse(started.url) || new URL(started.url).protocol !== "https:") throw new Error("no page to pay on was given");
+        if (started.providerRef !== undefined) accounts.store.setProviderRef(ref, started.providerRef);
+        return send(res, 200, { url: started.url });
       } catch (err) {
         process.stderr.write(`warning: could not start a payment (${err instanceof Error ? err.message : String(err)})\n`);
         return send(res, 502, { error: "The payment page could not be opened just now. Nothing was charged. Try again in a minute." });
       }
     }
-    if (accounts !== undefined && pay !== undefined && route === "POST /api/topup/check") {
-      // The person is back from the payment page. What their browser says is not believed: Paystack is asked.
+    if (accounts !== undefined && accounts.payments !== undefined && route === "POST /api/topup/check") {
+      // The person is back from the payment page. What their browser says is not believed: the company that took the payment is asked.
       const ref = (await readJson(req)).reference;
       const known = typeof ref === "string" && /^ladder-[0-9a-f]{24}$/.test(ref) ? accounts.store.payment(ref) : undefined;
       if (known === undefined || known.accountId !== who.id || typeof ref !== "string") return send(res, 404, { error: "That payment is not known here." });
       if (!known.added) {
-        const said = await pay.verify(ref).catch(() => undefined);
+        const said = await railNamed(known.rail)?.verify(ref, known.providerRef).catch(() => undefined);
         if (said === undefined) return send(res, 502, { error: "The payment could not be checked just now. If you paid, it will be added shortly." });
-        if (said.paid) accounts.store.confirmPayment(ref, said.kobo, said.currency);
+        if (said.paid) accounts.store.confirmPayment(ref, said.kobo, said.currency, known.rail);
       }
       return send(res, 200, { added: accounts.store.payment(ref)?.added === true, kobo: known.kobo, ...accounts.store.allowance(who.id) });
     }
@@ -538,7 +562,7 @@ export function createLadderServer(opts: ServeOptions): Server {
       return send(res, 200, { country: place.code });
     }
 
-    if (accounts !== undefined && pay !== undefined && route === "POST /api/refund/ask") {
+    if (accounts !== undefined && accounts.payments !== undefined && route === "POST /api/refund/ask") {
       if ((await readJson(req)).confirm !== true || who.account === undefined) return send(res, 400, { error: "Confirm that you want your unused balance back." });
       // A running task was promised this balance as its budget; taking the balance away under it would make its work free.
       if ([...jobs.values()].some((j) => j.who.id === who.id)) return send(res, 409, { error: "A task of yours is still running. Wait for it to finish first." });

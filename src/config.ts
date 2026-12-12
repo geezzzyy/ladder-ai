@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isProgramKind } from "./kinds.js";
+import { placeOf } from "./places.js";
+import { OTHER_RAILS } from "./rails.js";
 import { dirname, isAbsolute } from "node:path";
 import { DEFAULT_LIMITS, type JobLimits } from "./limits.js";
 import type { Config, Endpoint, Hosted, ProjectConfig, Tier } from "./types.js";
@@ -116,6 +118,7 @@ function parseHosted(raw: unknown): Hosted {
     freeDailyTotalNaira: num(raw, "freeDailyTotalNaira", "config.hosted"),
     topUpNaira: [],
     topUpUsd: [2, 10, 20],
+    topUpUsdOther: [5, 10, 20],
   };
   if (raw.payments !== undefined) {
     if (raw.payments !== "paystack") throw new Error('config.hosted.payments must be "paystack" or left out');
@@ -136,6 +139,22 @@ function parseHosted(raw: unknown): Hosted {
     // Whole dollars: below one, the processor's fixed fee is most of the payment.
     if (!Array.isArray(list) || list.length === 0 || list.length > 6 || !list.every((n): n is number => Number.isInteger(n) && n >= 1 && n <= 500)) throw new Error("config.hosted.topUpUsd must list up to six whole amounts from 1 to 500");
     hosted.topUpUsd = list;
+  }
+  if (raw.topUpUsdOther !== undefined) {
+    const list = raw.topUpUsdOther;
+    if (!Array.isArray(list) || list.length === 0 || list.length > 6 || !list.every((n): n is number => Number.isInteger(n) && n >= 1 && n <= 500)) throw new Error("config.hosted.topUpUsdOther must list up to six whole amounts from 1 to 500");
+    hosted.topUpUsdOther = list;
+  }
+  if (raw.paystackCountries !== undefined) {
+    const list = raw.paystackCountries;
+    if (!Array.isArray(list) || list.length === 0 || !list.every((c): c is string => placeOf(c) !== undefined)) throw new Error('config.hosted.paystackCountries must list country codes this ladder knows, such as ["NG", "GH", "KE"]');
+    hosted.paystackCountries = list.map((c) => c.toUpperCase());
+  }
+  if (raw.otherPayments !== undefined) {
+    const known = Object.keys(OTHER_RAILS);
+    if (typeof raw.otherPayments !== "string" || !known.includes(raw.otherPayments)) throw new Error(`config.hosted.otherPayments names a second payment company, and ${known.length > 0 ? `this version knows ${known.join(", ")}` : "none is built into this version yet"}`);
+    if (hosted.chargeUsd !== true || hosted.payments !== "paystack") throw new Error('config.hosted.otherPayments needs "payments": "paystack" and "chargeUsd": true: the second company takes dollars from people Paystack is not used for');
+    hosted.otherPayments = raw.otherPayments;
   }
   // A rate of zero would make everything free; a margin under 1 sells below cost.
   if (hosted.nairaPerUsd < 100) throw new Error("config.hosted.nairaPerUsd must be today's rate, such as 1600");

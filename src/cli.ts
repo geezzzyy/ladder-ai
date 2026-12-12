@@ -10,9 +10,10 @@ import { Accounts } from "./accounts.js";
 import { cpuLimited, limitsUnavailable } from "./limits.js";
 import { resendMail, resendSender } from "./mail.js";
 import { REPORT_REASONS, Sites } from "./sites.js";
-import { UNITS_PER_MAJOR, UNITS_PER_PAYABLE, type Charged } from "./places.js";
+import { AFRICA, UNITS_PER_MAJOR, UNITS_PER_PAYABLE, type Charged } from "./places.js";
 import { Rates } from "./rates.js";
 import { paystack } from "./paystack.js";
+import { OTHER_RAILS, type Rail } from "./rails.js";
 import { inside } from "./seal.js";
 import { detectChecks } from "./detect.js";
 import { endpointModels } from "./endpoints.js";
@@ -817,6 +818,9 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
   if (hosted.payments === "paystack" && (payKey === undefined || !payKey.startsWith("sk_"))) throw new Error(`taking payments needs your Paystack secret key: put PAYSTACK_SECRET_KEY in ${join(PATHS.home, ".env")}.`);
   if (hosted.payments === "paystack" && payKey?.startsWith("sk_test_")) out("Payments are in Paystack's TEST mode: no real money moves.");
   const people = join(PATHS.home, "people");
+  // Made here, before anything is served, so that a missing key stops the start and not somebody's payment.
+  const other = hosted.otherPayments !== undefined ? OTHER_RAILS[hosted.otherPayments]?.(process.env) : undefined;
+  if (other !== undefined) out(`People outside ${hosted.paystackCountries !== undefined ? hosted.paystackCountries.join(", ") : "Africa"} pay through ${other.name}; everyone else through Paystack.`);
   const rates = hosted.chargeUsd === true ? new Rates(join(PATHS.home, "rates.json")) : undefined;
   rates?.keepFresh();
   if (hosted.chargeUsd === true) out(`People who say they are outside Nigeria are charged in US dollars${hosted.payments === "paystack" ? " (dollars must be enabled for your business at Paystack, or their payments will fail)" : ""}, and shown prices in their own currency at the day's rate.`);
@@ -840,6 +844,7 @@ function hostedAccounts(config: Config, configPath: string): AccountsOptions {
     koboPerUsd: hosted.nairaPerUsd * 100 * hosted.margin,
     ...(hosted.termsUrl !== undefined || hosted.privacyUrl !== undefined ? { links: { ...(hosted.termsUrl !== undefined ? { terms: hosted.termsUrl } : {}), ...(hosted.privacyUrl !== undefined ? { privacy: hosted.privacyUrl } : {}) } } : {}),
     ...(hosted.payments === "paystack" && payKey !== undefined ? { payments: { ...paystack(payKey), amountsKobo: hosted.topUpNaira.map((n) => n * 100) } } : {}),
+    ...(other !== undefined ? { otherPayments: { rail: other, amountsUnits: hosted.topUpUsdOther.map((n) => n * UNITS_PER_MAJOR.USD), firstRailCountries: hosted.paystackCountries ?? AFRICA } } : {}),
     ...(hosted.publicUrl !== undefined ? { publicUrl: hosted.publicUrl } : {}),
     ...(hosted.sitesDomain !== undefined ? { sites: { store: new Sites(join(PATHS.home, "people.db"), join(PATHS.home, "sites")), domain: hosted.sitesDomain, indexed: hosted.sitesIndexed === true, ...(hosted.reportsKeepDays !== undefined ? { keepReportsDays: hosted.reportsKeepDays } : {}), ...(tell !== undefined ? { tell } : {}) } } : {}),
   };
@@ -876,18 +881,33 @@ async function cmdRefunds(cmd: "refunds" | "refund", args: string[], json: boole
     const less = lessFlag === undefined ? 0 : Math.round(Number(lessFlag) * UNITS_PER_MAJOR[refund.currency]);
     const open = refund.kobo - refund.sentKobo;
     if (!Number.isFinite(less) || less < 0 || less >= open) throw new Error(`--less must be an amount in ${refund.currency === "USD" ? "dollars" : "naira"} smaller than the ${naira(open)} still to send`);
-    const key = process.env.PAYSTACK_SECRET_KEY;
-    if (key === undefined || !key.startsWith("sk_")) throw new Error(`sending money back needs your Paystack secret key: put PAYSTACK_SECRET_KEY in ${join(PATHS.home, ".env")}.`);
-    if (key.startsWith("sk_test_") && !json) out("Paystack is in TEST mode: no real money moves.");
-    const pay = paystack(key);
+    // Money goes back the way it came: each payment through the company that took it.
+    const rails = new Map<string, Rail>();
+    const railFor = (name: string): Rail => {
+      const made = rails.get(name);
+      if (made !== undefined) return made;
+      let rail: Rail;
+      if (name === "paystack") {
+        const key = process.env.PAYSTACK_SECRET_KEY;
+        if (key === undefined || !key.startsWith("sk_")) throw new Error(`sending money back needs your Paystack secret key: put PAYSTACK_SECRET_KEY in ${join(PATHS.home, ".env")}.`);
+        if (key.startsWith("sk_test_") && !json) out("Paystack is in TEST mode: no real money moves.");
+        rail = paystack(key);
+      } else {
+        const make = OTHER_RAILS[name];
+        if (make === undefined) throw new Error(`was taken through "${name}", which this version of ladder cannot reach. Send it back from that company's own dashboard`);
+        rail = make(process.env);
+      }
+      rails.set(name, rail);
+      return rail;
+    };
     let sent = 0;
     const payable = UNITS_PER_PAYABLE[refund.currency];
     for (const part of people.refundParts(id, open - less, payable)) {
       try {
-        await pay.refund(part.ref, part.kobo / payable, refund.currency);
+        await railFor(part.rail).refund(part.ref, part.kobo / payable, refund.currency, part.providerRef);
       } catch (err) {
         // What went through stays recorded, so running this again sends only the rest.
-        throw new Error(`Paystack did not take the refund against payment ${part.ref} (${err instanceof Error ? err.message : String(err)}). ${sent > 0 ? `${naira(sent)} was sent before that. ` : ""}Nothing is lost: run "ladder refund ${id}" again when it is put right.`);
+        throw new Error(`The refund against payment ${part.ref} did not go through ${part.rail} (${err instanceof Error ? err.message : String(err)}). ${sent > 0 ? `${naira(sent)} was sent before that. ` : ""}Nothing is lost: run "ladder refund ${id}" again when it is put right.`);
       }
       people.refundSent(id, part.ref, part.kobo);
       sent += part.kobo;
@@ -895,8 +915,8 @@ async function cmdRefunds(cmd: "refunds" | "refund", args: string[], json: boole
     const total = refund.sentKobo + sent;
     const back = people.closeRefund(id, total > 0 ? less : 0, total > 0 ? "" : "There was no payment to send it back to") ?? 0;
     if (json) { emitJson({ type: "refunded", id, sentKobo: total, keptKobo: total > 0 ? less : 0, returnedKobo: back }); return; }
-    if (total === 0) out(`Nothing could be sent: ${refund.email} has no payment through Paystack to send it back to. ${naira(back)} is back in their balance.`);
-    else out(`${naira(total)} is on its way back to ${refund.email}; Paystack takes a few working days to deliver it.${less > 0 ? ` ${naira(less)} was kept.` : ""}${back > 0 ? ` ${naira(back)} could not be matched to a payment and is back in their balance.` : ""}`);
+    if (total === 0) out(`Nothing could be sent: ${refund.email} has no payment to send it back to. ${naira(back)} is back in their balance.`);
+    else out(`${naira(total)} is on its way back to ${refund.email}; it takes a few working days to arrive.${less > 0 ? ` ${naira(less)} was kept.` : ""}${back > 0 ? ` ${naira(back)} could not be matched to a payment and is back in their balance.` : ""}`);
   } finally {
     people.close();
   }

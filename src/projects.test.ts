@@ -166,6 +166,15 @@ describe("the domain published sites live under", () => {
     expect(hosted({ sitesIndexed: "yes" })).toThrow(/sitesIndexed/);
     expect(hosted({ reportsTo: "not an address" })).toThrow(/reportsTo/);
   });
+
+  it("names a second payment company only if this version can reach one, and which countries stay with Paystack", () => {
+    expect(hosted({})()).toMatchObject({ topUpUsdOther: [5, 10, 20] });
+    expect(hosted({ paystackCountries: ["ng", "GH"], topUpUsdOther: [5, 25] })()).toMatchObject({ paystackCountries: ["NG", "GH"], topUpUsdOther: [5, 25] });
+    expect(hosted({ paystackCountries: ["Atlantis"] })).toThrow(/paystackCountries/);
+    expect(hosted({ paystackCountries: [] })).toThrow(/paystackCountries/);
+    expect(hosted({ topUpUsdOther: [0.5] })).toThrow(/topUpUsdOther/);
+    expect(hosted({ payments: "paystack", chargeUsd: true, otherPayments: "anything" })).toThrow(/none is built into this version yet/);
+  });
 });
 
 describe("the operator sending money back", () => {
@@ -212,6 +221,16 @@ describe("the operator sending money back", () => {
       expect(asked).toEqual([{ transaction: second, amount: 150_000, currency: "NGN" }, { transaction: first, amount: 40_000, currency: "NGN" }]);
       expect(people.allowance(ada).balanceKobo).toBe(0);
       expect(await run("refunds", "--json")).toEqual({ type: "refunds", refunds: [] });
+
+      // A payment taken by a company this version cannot reach is not sent to Paystack, and is not marked as sent.
+      const elsewhere = people.startPayment(ada, 70_000, "elsewhere");
+      people.confirmPayment(elsewhere, 70_000, "NGN", "elsewhere");
+      const lost = people.askRefund(ada)?.id ?? 0;
+      expect(await run("refund", "--json", String(lost))).toMatchObject({ type: "error", message: expect.stringContaining('taken through "elsewhere"') as string });
+      expect(people.refundAsked(ada)).toMatchObject({ sentKobo: 0 });
+      expect(asked).toHaveLength(2);
+      expect(await run("refund", "--json", String(lost), "--decline", "Sent back by hand")).toMatchObject({ type: "refund_declined", returnedKobo: 70_000 });
+      people.charge(ada, 70_000, 1, "used up");
 
       // Declining gives it back to spend.
       pay(50_000);

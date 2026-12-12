@@ -23,6 +23,11 @@ Not only websites: a general assistant.
 - It cannot look things up online, read files or run code, and the page says so. **Build this as a project…** turns a request into a project.
 - Answers show tables as tables and slanted words as slanted, in the web app and the editor panel.
 
+Payments no longer assume Paystack:
+
+- Each payment records which company took it. Only that company's word adds it to a balance, and a refund goes back through it.
+- A second company can take payments from people outside the countries Paystack is used for (`paystackCountries`, Africa by default), with its own amounts (`topUpUsdOther`, from $5). None is built in yet, so nothing changes for anyone until one is added and named in `otherPayments`.
+
 Programs, as well as pages:
 
 - Start a **Python program** or a **JavaScript program** (`ladder new "<name>" --kind python|javascript`). It begins with a small working example and one test, and needs nothing installed beyond the language. Each change must pass the program's tests before it is kept.

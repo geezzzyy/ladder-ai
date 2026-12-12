@@ -540,6 +540,17 @@ open `http://<name>.sites.localhost:4477` without any set-up.
   hold a paid balance: it is never converted. **Dollars must be enabled for
   your business at Paystack** (it needs a dollar domiciliary account), and
   people paying need a card that works for international payments.
+- **Not resting on Paystack alone.** Payments go through a "rail"
+  (`src/rails.ts`): one company that starts a payment, confirms it and sends
+  it back. Paystack is one. A second can serve everyone outside
+  `"paystackCountries"` (Africa unless you list others), offering the amounts
+  in `"topUpUsdOther"` ($5, $10 and $20: such companies take a fixed fee from
+  every payment, which would eat most of $2). Every payment records which
+  company took it; only that company's word adds it to a balance, and a
+  refund goes back through it. **No second company is built in yet**: one is
+  added as a file of its own and a line in `OTHER_RAILS`, then named in
+  `"otherPayments"`. Until then everyone pays through Paystack. A second
+  company's notices arrive at `/api/pay/<its name>/notice`.
 - **Money back.** Where payments are on, a person with a paid balance can
   ask for it back from "Models and spending". The balance is set aside at
   once, so it cannot be spent while it waits. You decide:

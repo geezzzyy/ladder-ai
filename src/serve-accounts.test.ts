@@ -10,6 +10,8 @@ import { readLedger } from "./ledger.js";
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { paystack } from "./paystack.js";
+import { AFRICA } from "./places.js";
+import type { Paid, Rail } from "./rails.js";
 import { createLadderServer, type Space } from "./serve.js";
 
 /**
@@ -74,6 +76,20 @@ let bankUrl = "";
 let started: { email: string; amount: number; reference: string; callback_url: string; key: string }[];
 let paidAs: Record<string, { status: string; amount: number; currency: string }>;
 const SECRET = "sk_test_stand-in";
+/** Set to add a second payment company for people outside Africa. This one stands in for it. */
+let second = false;
+let worldStarted: { email: string; amount: number; reference: string; returnTo: string; currency: string }[];
+let worldPaid: Record<string, Paid>;
+let worldPage: (reference: string) => string;
+const world: Rail = {
+  name: "world",
+  start: async (email, amount, reference, returnTo, currency) => { worldStarted.push({ email, amount, reference, returnTo, currency }); return { url: worldPage(reference), providerRef: `w_${reference}` }; },
+  // It knows payments only by its own name for them.
+  verify: async (_reference, providerRef) => worldPaid[providerRef ?? ""] ?? { paid: false, kobo: 0, currency: "USD" },
+  refund: async () => undefined,
+  signed: (_raw, headers) => headers["x-world-key"] === "world-secret",
+  paid: (raw) => { const b = JSON.parse(raw.toString("utf8")) as { done?: boolean; reference: string; amount: number; currency: string }; return b.done === true ? { reference: b.reference, kobo: b.amount, currency: b.currency } : undefined; },
+};
 
 function start(): Promise<void> {
   store = new Accounts(":memory:", { freeDailyKobo: 10_000, freeDailyTotalKobo: 1_000_000, ...(dollars ? { usd: { freeDailyUnits: 625, koboPerUnit: 16 } } : {}) });
@@ -85,7 +101,7 @@ function start(): Promise<void> {
     host: "127.0.0.1", cli: { cmd: process.execPath, pre: [join(dir, "cli.cjs")] }, webRoot: dir, jobs: 3,
     projects: () => ({ mine: { path: dir, verify: ["npm test"], allowFree: false } }), results: () => [],
     onCode: () => { throw new Error("no pairing code is made where people have accounts"); },
-    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, erase: (id) => { if (eraseFails) throw new Error("the disk said no"); rmSync(join(dir, "people", id), { recursive: true, force: true }); }, koboPerUsd: KOBO_PER_USD, ...(dollars ? { usd: { unitsPerUsd: 12_500, amountsUnits: [20_000, 100_000] }, showRate: (c: string) => ({ KES: 130 })[c] } : {}), ...(publicUrl !== undefined ? { publicUrl } : {}), ...(bankUrl ? { payments: { ...paystack(SECRET, bankUrl), amountsKobo: [50_000, 150_000] } } : {}) },
+    accounts: { store, sendCode: async (email, code) => { sent.push({ email, code }); }, space, erase: (id) => { if (eraseFails) throw new Error("the disk said no"); rmSync(join(dir, "people", id), { recursive: true, force: true }); }, koboPerUsd: KOBO_PER_USD, ...(dollars ? { usd: { unitsPerUsd: 12_500, amountsUnits: [20_000, 100_000] }, showRate: (c: string) => ({ KES: 130 })[c] } : {}), ...(publicUrl !== undefined ? { publicUrl } : {}), ...(bankUrl ? { payments: { ...paystack(SECRET, bankUrl), amountsKobo: [50_000, 150_000] } } : {}), ...(second ? { otherPayments: { rail: world, amountsUnits: [50_000, 100_000], firstRailCountries: AFRICA } } : {}) },
   });
   return new Promise<void>((done) => server.listen(0, "127.0.0.1", () => { base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; done(); }));
 }
@@ -97,6 +113,10 @@ beforeEach(async () => {
   sent = [];
   eraseFails = false;
   dollars = false;
+  second = false;
+  worldStarted = [];
+  worldPaid = {};
+  worldPage = (reference) => `https://pay.world.example/${reference}`;
   publicUrl = undefined;
   bankUrl = "";
   await start();
@@ -464,6 +484,90 @@ describe("adding money", () => {
     expect((await me(ada)) as { show?: unknown }).not.toHaveProperty("show");
     const ref = await begin(ada, 50_000);
     expect(started[started.length - 1]).toMatchObject({ amount: 50_000, currency: "NGN", reference: ref });
+  });
+
+  it("sends people outside Africa to a second company, with its own amounts, and Africa still to Paystack", async () => {
+    dollars = true;
+    second = true;
+    await restart();
+    const bia = await signIn("bia@example.com");
+    await post("/api/place", { country: "BR" }, bia);
+    expect(await me(bia)).toMatchObject({ currency: "USD", country: "BR", topUps: [50_000, 100_000] });
+    // Paystack's $2 is not on offer to her, and Paystack is never asked.
+    expect((await post("/api/topup", { kobo: 20_000 }, bia)).status).toBe(400);
+    const res = await post("/api/topup", { kobo: 50_000 }, bia);
+    const ref = worldStarted[0]?.reference ?? "";
+    expect(await res.json()).toEqual({ url: `https://pay.world.example/${ref}` });
+    expect(worldStarted[0]).toMatchObject({ email: "bia@example.com", amount: 500, currency: "USD" });
+    expect(started).toEqual([]);
+    expect(store.payment(ref)).toMatchObject({ rail: "world", providerRef: `w_${ref}` });
+
+    const ken = await signIn("ken@example.com");
+    await post("/api/place", { country: "KE" }, ken);
+    expect(await me(ken)).toMatchObject({ currency: "USD", topUps: [20_000, 100_000] });
+    await begin(ken, 20_000);
+    expect(started[started.length - 1]).toMatchObject({ amount: 200, currency: "USD" });
+    const ada = await signIn("ada@example.com");
+    await post("/api/place", { country: "NG" }, ada);
+    expect(await me(ada)).toMatchObject({ currency: "NGN", topUps: [50_000, 150_000] });
+  });
+
+  it("takes each company's word only for the payments that company started", async () => {
+    dollars = true;
+    second = true;
+    await restart();
+    const bia = await signIn("bia@example.com");
+    await post("/api/place", { country: "BR" }, bia);
+    await post("/api/topup", { kobo: 50_000 }, bia);
+    const ref = worldStarted[0]?.reference ?? "";
+    const tell = (body: object, key: string): Promise<Response> => fetch(`${base}/api/pay/world/notice`, { method: "POST", headers: { "Content-Type": "application/json", "x-world-key": key }, body: JSON.stringify(body) });
+
+    // Paystack, properly signed, saying her payment was paid: it was not Paystack's payment to vouch for.
+    expect((await notice({ event: "charge.success", data: { reference: ref, amount: 500, currency: "USD", status: "success" } })).status).toBe(200);
+    expect(await me(bia)).toMatchObject({ balanceKobo: 0 });
+    // The second company, but not signed by it; and a company nobody set up.
+    expect((await tell({ done: true, reference: ref, amount: 500, currency: "USD" }, "guess")).status).toBe(401);
+    expect((await fetch(`${base}/api/pay/nobody/notice`, { method: "POST", body: "{}" })).ok).toBe(false);
+    expect(await me(bia)).toMatchObject({ balanceKobo: 0 });
+    // The wrong amount, then the right one, then the same notice again.
+    await tell({ done: true, reference: ref, amount: 5, currency: "USD" }, "world-secret");
+    expect(await me(bia)).toMatchObject({ balanceKobo: 0 });
+    expect((await tell({ done: true, reference: ref, amount: 500, currency: "USD" }, "world-secret")).status).toBe(200);
+    await tell({ done: true, reference: ref, amount: 500, currency: "USD" }, "world-secret");
+    expect(await me(bia)).toMatchObject({ balanceKobo: 50_000 });
+
+    // And the other way round: the second company cannot vouch for a payment Paystack started.
+    const ken = await signIn("ken@example.com");
+    await post("/api/place", { country: "KE" }, ken);
+    const kenRef = await begin(ken, 20_000);
+    await tell({ done: true, reference: kenRef, amount: 200, currency: "USD" }, "world-secret");
+    expect(await me(ken)).toMatchObject({ balanceKobo: 0 });
+  });
+
+  it("asks the company that took a payment, by its own name for it, when the person comes back", async () => {
+    dollars = true;
+    second = true;
+    await restart();
+    const bia = await signIn("bia@example.com");
+    await post("/api/place", { country: "BR" }, bia);
+    await post("/api/topup", { kobo: 100_000 }, bia);
+    const ref = worldStarted[0]?.reference ?? "";
+    expect(await (await post("/api/topup/check", { reference: ref }, bia)).json()).toMatchObject({ added: false });
+    paidAs[ref] = { status: "success", amount: 1000, currency: "USD" }; // Paystack "knows" it too; it must not be asked.
+    expect(await (await post("/api/topup/check", { reference: ref }, bia)).json()).toMatchObject({ added: false });
+    worldPaid[`w_${ref}`] = { paid: true, kobo: 1000, currency: "USD" };
+    expect(await (await post("/api/topup/check", { reference: ref }, bia)).json()).toMatchObject({ added: true, kobo: 100_000 });
+    expect(await me(bia)).toMatchObject({ balanceKobo: 100_000 });
+  });
+
+  it("never sends a person to a payment page that is not encrypted", async () => {
+    dollars = true;
+    second = true;
+    await restart();
+    worldPage = (reference) => `http://pay.world.example/${reference}`;
+    const bia = await signIn("bia@example.com");
+    await post("/api/place", { country: "BR" }, bia);
+    expect((await post("/api/topup", { kobo: 50_000 }, bia)).status).toBe(502);
   });
 
   it("has no countries to choose where only naira is taken", async () => {

@@ -34,6 +34,12 @@ const LIST: [string, string, string][] = [
   ["ZZ", "Somewhere else", "USD"],
 ];
 
+/**
+ * The countries Paystack is used for unless the operator says otherwise: Africa, which is what it is built for.
+ * People anywhere else pay through the second rail, when there is one.
+ */
+export const AFRICA: readonly string[] = ["NG", "GH", "KE", "ZA", "EG", "ET", "TZ", "UG", "RW", "ZM", "CM", "CI", "SN", "MA", "DZ", "CD", "AO", "ZW"];
+
 export interface Place { code: string; name: string; currency: string }
 export const PLACES: Place[] = LIST.map(([code, name, currency]) => ({ code, name, currency }));
 const BY_CODE = new Map(PLACES.map((p) => [p.code, p]));

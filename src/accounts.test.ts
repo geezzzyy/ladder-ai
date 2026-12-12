@@ -212,10 +212,10 @@ describe("asking for unused money back", () => {
     const second = paid(a, ada.id, 150_000);
     a.charge(ada.id, 1000 + 30_000, 1, "work"); // The free allowance, then 30,000 of what was paid.
     const id = a.askRefund(ada.id)?.id ?? 0;
-    expect(a.refundParts(id, 170_000)).toEqual([{ ref: second, kobo: 150_000 }, { ref: first, kobo: 20_000 }]);
+    expect(a.refundParts(id, 170_000)).toEqual([{ ref: second, kobo: 150_000, rail: "paystack" }, { ref: first, kobo: 20_000, rail: "paystack" }]);
     a.refundSent(id, second, 150_000);
     // Cut short after the first part: what is left is only the rest.
-    expect(a.refundParts(id, 170_000)).toEqual([{ ref: first, kobo: 20_000 }]);
+    expect(a.refundParts(id, 170_000)).toEqual([{ ref: first, kobo: 20_000, rail: "paystack" }]);
     a.refundSent(id, first, 20_000);
     expect(a.closeRefund(id, 0, "")).toBe(0);
     expect(a.lastRefund(ada.id)).toMatchObject({ outcome: "refunded", sentKobo: 170_000 });
@@ -234,7 +234,7 @@ describe("asking for unused money back", () => {
     const ref = paid(a, ada.id, 50_000);
     a.topUp(ada.id, 10_000, "gift-1", "Added by hand"); // No payment to send this part back to.
     const id = a.askRefund(ada.id)?.id ?? 0;
-    expect(a.refundParts(id, 60_000 - 750)).toEqual([{ ref, kobo: 50_000 }]);
+    expect(a.refundParts(id, 60_000 - 750)).toEqual([{ ref, kobo: 50_000, rail: "paystack" }]);
     a.refundSent(id, ref, 50_000);
     expect(a.closeRefund(id, 750, "")).toBe(9250);
     expect(a.allowance(ada.id).balanceKobo).toBe(9250);
@@ -312,6 +312,40 @@ describe("people charged in dollars", () => {
     a.closeRefund(id, 0, "no");
   });
 
+  it("are credited only on the word of the company the payment was started with, and go back through it", () => {
+    const { a, clock } = fresh(BOTH);
+    const bia = person(a, clock, "bia@example.com");
+    a.setPlace(bia.id, "BR", "USD");
+    const ref = a.startPayment(bia.id, 50_000, "world");
+    a.setProviderRef(ref, "w_123");
+    expect(a.payment(ref)).toMatchObject({ rail: "world", providerRef: "w_123", added: false });
+    expect(a.confirmPayment(ref, 500, "USD")).toBe(0);
+    expect(a.confirmPayment(ref, 500, "USD", "paystack")).toBe(0);
+    expect(a.confirmPayment(ref, 500, "USD", "world")).toBe(50_000);
+    // Its name for the payment is fixed once the money is in.
+    a.setProviderRef(ref, "w_other");
+    const id = a.askRefund(bia.id)?.id ?? 0;
+    expect(a.refundParts(id, 50_000, 100)).toEqual([{ ref, kobo: 50_000, rail: "world", providerRef: "w_123" }]);
+  });
+
+  it("treat payments recorded before there was a second company as Paystack's", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ladder-accounts-"));
+    const file = join(dir, "people.db");
+    const old = new Accounts(file, RULES);
+    const ada = old.signIn("ada@example.com", old.newCode("ada@example.com"))?.account.id ?? "";
+    const ref = old.startPayment(ada, 50_000);
+    old.close();
+    // The file as an earlier version left it: no word of which company took a payment.
+    const db = new DatabaseSync(file);
+    db.exec("ALTER TABLE payments DROP COLUMN rail; ALTER TABLE payments DROP COLUMN provider_ref");
+    db.close();
+    const now = new Accounts(file, RULES);
+    expect(now.payment(ref)).toMatchObject({ rail: "paystack", added: false });
+    expect(now.confirmPayment(ref, 50_000, "NGN", "paystack")).toBe(50_000);
+    now.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it("are credited only for a payment in dollars, of the cents asked for", () => {
     const { a, clock } = fresh(BOTH);
     const ken = person(a, clock, "ken@example.com");
@@ -326,7 +360,7 @@ describe("people charged in dollars", () => {
     a.charge(ken.id, 62 + 1234, 1, "work");
     const id = a.askRefund(ken.id)?.id ?? 0;
     expect(a.refunds()[0]).toMatchObject({ currency: "USD", kobo: 18_766 });
-    expect(a.refundParts(id, 18_766, 100)).toEqual([{ ref, kobo: 18_700 }]);
+    expect(a.refundParts(id, 18_766, 100)).toEqual([{ ref, kobo: 18_700, rail: "paystack" }]);
     a.refundSent(id, ref, 18_700);
     expect(a.closeRefund(id, 0, "")).toBe(66);
   });
