@@ -48,7 +48,7 @@
     return last.split("-").filter((w) => !/^a?\d+b$/i.test(w)).map((w) => (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
   }
 
-  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, places: null, sites: "", site: undefined, canPublish: false, chat: false, out: null, running: false, files: null, file: "", fileText: null, fileWhy: "" };
+  const s = { paired: null, projects: [], project: "", status: null, turns: [], working: false, busy: false, side: "chat", tab: "preview", device: "phone", versions: null, preview: "", previewN: 0, mode: "run", photo: false, menu: false, problem: "", offline: false, pairError: "", told: "", creating: false, newError: "", rmError: "", hosted: false, me: null, codeFor: "", notice: "", links: {}, places: null, sites: "", site: undefined, canPublish: false, chat: false, out: null, running: false, files: null, file: "", fileText: null, fileWhy: "", attached: [], firstPhoto: null, photoNew: null, adding: false };
   /** The general conversation: filed like a project on the server, but nothing is built in it. */
   const CHAT = "_chat";
   const inChat = () => s.project === CHAT;
@@ -71,6 +71,72 @@
   }
   const q = (extra) => `project=${encodeURIComponent(s.project)}${extra || ""}`;
   const fail = (err) => { s.problem = err.message; render(); };
+
+  // ---------- a person's own photos ----------
+  // One chooser for the whole app, outside anything that is redrawn.
+  const picker = Object.assign(document.createElement("input"), { type: "file", accept: "image/*", hidden: true });
+  document.body.append(picker);
+  const PHOTO_BYTES = 560 * 1024;
+
+  /**
+   * A photo straight from a phone is several megabytes, and every visitor to the page would pay to
+   * fetch it. So it is made smaller here, before it is sent. Redrawing it also leaves behind what
+   * the camera wrote into the file: where and when it was taken.
+   */
+  async function shrink(file) {
+    let img;
+    try { img = await createImageBitmap(file); }
+    catch (err) { throw new Error("That file could not be opened as a picture."); }
+    const draw = (side) => {
+      const k = Math.min(1, side / Math.max(img.width, img.height));
+      const c = Object.assign(document.createElement("canvas"), { width: Math.max(1, Math.round(img.width * k)), height: Math.max(1, Math.round(img.height * k)) });
+      const g = c.getContext("2d");
+      // A see-through background would come out black in a JPEG.
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      return c;
+    };
+    let side = 1600;
+    let quality = 0.82;
+    for (let n = 0; n < 5; n++) {
+      const blob = await new Promise((done) => draw(side).toBlob(done, "image/jpeg", quality));
+      if (blob && blob.size <= PHOTO_BYTES) return { blob, small: draw(240).toDataURL("image/jpeg", 0.7) };
+      side = Math.round(side * 0.8);
+      quality -= 0.06;
+    }
+    throw new Error("That picture could not be made small enough to use.");
+  }
+  /** A guess at what a photo shows from its file name; a camera's own name (IMG_2041) says nothing. */
+  const guessShows = (name) => { const base = name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim(); return /^(img|dsc|pxl|image|photo|screenshot|whatsapp)?[\s\d()]*$/i.test(base) || /\d{6,}/.test(base) ? "" : base.slice(0, 120); };
+
+  async function addPhoto(project, blob, shows) {
+    const res = await fetch(`/api/add-photo?project=${encodeURIComponent(project)}&shows=${encodeURIComponent(shows)}`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob, credentials: "same-origin" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `The server answered ${res.status}.`);
+    return data;
+  }
+  const photoFields = (ph) => `<div class="photo"><img src="${ph.small}" alt=""><label>What does the photo show?<input type="text" id="ph-shows" maxlength="120" required autocomplete="off" placeholder="A plate of jollof rice with chicken" value="${esc(ph.shows)}"></label></div>`;
+  function photoForm() {
+    return `<form class="start" id="add-photo">${photoFields(s.photoNew)}
+      <p class="soft">It is saved in your project, made smaller so your page stays quick to open. Only add photos you have the right to use.</p>
+      ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
+      <button class="btn main" type="submit" ${s.adding ? "disabled" : ""}>${s.adding ? "Adding…" : "Add to my project"}</button></form>`;
+  }
+  picker.addEventListener("change", async () => {
+    const file = picker.files && picker.files[0];
+    picker.value = "";
+    if (!file) return;
+    const starting = !!$("new-project");
+    try {
+      const made = await shrink(file);
+      const ph = Object.assign(made, { shows: guessShows(file.name) });
+      if (starting) { s.firstPhoto = ph; drawNew(); $("ph-shows").focus(); }
+      else { Object.assign(s, { photoNew: ph, newError: "", adding: false }); show("Add your photo", photoForm()); $("ph-shows").focus(); }
+    } catch (err) {
+      if (starting) { s.newError = err.message; drawNew(); } else fail(err);
+    }
+  });
 
   // ---------- keeping up with the server ----------
   let timer = 0;
@@ -143,7 +209,7 @@
 
   async function openProject(name) {
     clearTimeout(timer);
-    Object.assign(s, { project: name, status: null, turns: [], working: false, versions: null, preview: "", told: "", problem: "", mode: "run", menu: false, tab: "preview", out: null, running: false, files: null, file: "", fileText: null, fileWhy: "" });
+    Object.assign(s, { project: name, status: null, turns: [], working: false, versions: null, preview: "", told: "", problem: "", mode: "run", menu: false, attached: [], tab: "preview", out: null, running: false, files: null, file: "", fileText: null, fileWhy: "" });
     s.tab = (tabsOf(proj())[0] || ["preview"])[0];
     store.set("ladder:project", name);
     render();
@@ -215,7 +281,8 @@
     return `<form class="start" id="new-project">
       <label>What is it called?<input type="text" id="np-title" maxlength="80" required autocomplete="off" placeholder="Mama's Kitchen"></label>
       <fieldset class="kinds"><legend>What is it?</legend>${[["page", "A web page", "A site or a small app you can share"], ["python", "A Python program", "Runs here and prints its results"], ["node", "A JavaScript program", "Runs here and prints its results"]].map((k, i) => `<label><input type="radio" name="np-kind" id="np-kind-${k[0]}" value="${k[0]}" ${i === 0 ? "checked" : ""}><span>${k[1]}<small>${k[2]}</small></span></label>`).join("")}</fieldset>
-      <label>What should it do?<textarea class="field" id="np-idea" rows="4" placeholder="A page for my food business, with a menu, prices and a WhatsApp button"></textarea></label>
+      <label>What should it do?<textarea class="field" id="np-idea" rows="4" placeholder="A page for my food business, with a menu, prices and a WhatsApp button. Use the photo attached."></textarea></label>
+      <div class="for-page" id="np-photo">${s.firstPhoto ? `${photoFields(s.firstPhoto)}<button type="button" class="btn quiet" data-act="unattach-first">Remove the photo</button>` : `<button type="button" class="btn" data-act="attach">${icon("pic")} Attach a photo of your own</button>`}</div>
       <label class="check"><input type="checkbox" id="np-free" checked><span>Use free models<small>They cost nothing, but the companies running them may keep what you write and learn from it. Untick this for anything private.</small></span></label>
       ${s.newError ? `<p class="error" role="alert">${esc(s.newError)}</p>` : ""}
       <button class="btn main" type="submit" ${s.creating ? "disabled" : ""}>${s.creating ? "Starting…" : "Start building"}</button>
@@ -248,7 +315,8 @@
 
   function turnHtml(t, i, all) {
     const last = i === all.length - 1;
-    const kind = inChat() ? "" : { ask: "Question", plan: "Plan", picture: t.photo ? "Photo" : "Drawing" }[t.mode];
+    const kind = inChat() ? "" : { ask: "Question", plan: "Plan", picture: t.own ? "Your photo" : t.photo ? "Photo" : "Drawing" }[t.mode];
+    const sent = (t.attached || []).map((a) => `<small>With ${esc(a)}</small>`).join("");
     let body;
     if (t.status === "working") {
       const slow = t.mode === "run" && proj().preview ? '<p class="soft">A new page takes two to five minutes. You can close this and come back.</p>' : "";
@@ -262,7 +330,7 @@
       const diff = t.result && t.result.state !== "waiting" && t.result.state !== "gone" ? `<button class="btn quiet" data-act="diff" data-run="${esc(t.result.runId)}">See what changed in the code</button>` : "";
       if (tries || diff) body += `<details><summary>${duration(t.seconds)} · ${usd(t.spentUsd)}</summary><ul>${tries}</ul>${t.notes.map((n) => `<p>${esc(n)}</p>`).join("")}${diff}</details>`;
     }
-    return `<div class="you">${kind ? `<small>${kind}</small>` : ""}${esc(t.task)}</div><div class="me">${body}</div>`;
+    return `<div class="you">${kind ? `<small>${kind}</small>` : ""}${esc(t.task)}${sent}</div><div class="me">${body}</div>`;
   }
 
   function feedHtml() {
@@ -283,7 +351,7 @@
     const st = s.status;
     const noPhoto = !st ? "…" : !st.keySet ? "needs an OpenRouter account" : typeof st.creditUsd === "number" && st.creditUsd < st.photosUsd ? "needs OpenRouter credit" : "";
     const item = (mode, photo, ic, text, small, off) => `<button type="button" class="row" role="menuitem" data-act="mode" data-m="${mode}" data-photo="${photo}" ${off ? "disabled" : ""}>${icon(ic)}<span>${text}<small>${small}</small></span></button>`;
-    return (canPicture() ? item("picture", "", "pen", "Make a drawing", "A logo, an icon or an illustration", false) + item("picture", "1", "pic", "Make a photo", noPhoto || `About ${usd(st.photosUsd)} for three`, !!noPhoto) : "")
+    return (canPicture() ? `<button type="button" class="row" role="menuitem" data-act="attach">${icon("pic")}<span>Add your own photo<small>From this ${matchMedia("(pointer: coarse)").matches ? "phone" : "computer"}</small></span></button>` + item("picture", "", "pen", "Make a drawing", "A logo, an icon or an illustration", false) + item("picture", "1", "pic", "Make a photo", noPhoto || `About ${usd(st.photosUsd)} for three`, !!noPhoto) : "")
       + (proj().preview ? "" : item("plan", "", "list", "Plan it first", "See how it would be done; changes nothing", false))
       + item("ask", "", "ask", "Ask a question", "Changes nothing", false);
   }
@@ -397,7 +465,9 @@
     $("plus").hidden = chat;
     if (s.mode === "picture" && !canPicture()) s.mode = "run";
     const chip = { ask: "Question", plan: "Plan", picture: s.photo ? "Photo" : "Drawing" }[s.mode];
-    redraw("chip", chip ? `<span class="chip">${chip}<button type="button" class="icon" data-act="mode" data-m="run" aria-label="Back to making changes">${icon("x")}</button></span>` : "");
+    if (chat) s.attached = [];
+    const held = s.mode === "run" ? s.attached.map((a, i) => `<span class="chip">${icon("pic")}${esc(a.shows || a.path)}<button type="button" class="icon" data-act="unattach" data-i="${i}" aria-label="Do not send this photo with the message">${icon("x")}</button></span>`).join("") : "";
+    redraw("chip", (chip ? `<span class="chip">${chip}<button type="button" class="icon" data-act="mode" data-m="run" aria-label="Back to making changes">${icon("x")}</button></span>` : "") + held);
     $("input").placeholder = { ask: "Ask about your project", plan: "Describe the task to plan", picture: "Describe the picture" }[s.mode] || (chat ? (s.turns.length ? "Reply" : "Ask anything") : s.turns.length ? "Ask for a change" : "Describe what you want");
     $("menu").hidden = !s.menu;
     $("plus").setAttribute("aria-expanded", String(s.menu));
@@ -542,12 +612,16 @@
   }
 
   // ---------- what the person does ----------
-  async function send(mode, task, photo) {
+  async function send(mode, task, photo, withPhotos) {
     if (s.working) { call("POST", "/api/stop", { project: s.project }).catch(fail); return; }
     if (!task || s.busy) return;
     try {
       if (inChat()) await call("POST", "/api/chat", { task });
-      else await call("POST", "/api/run", { project: s.project, mode, task, photo: !!photo });
+      else {
+        const attached = withPhotos || (mode === "run" ? s.attached.map((a) => a.path) : []);
+        await call("POST", "/api/run", { project: s.project, mode, task, photo: !!photo, attached });
+        if (mode === "run") s.attached = [];
+      }
       Object.assign(s, { mode: "run", menu: false, problem: "", side: "chat" });
       await sync();
       $("feed").scrollTop = $("feed").scrollHeight;
@@ -560,20 +634,33 @@
     const idea = $("np-idea").value.trim();
     const allowFree = $("np-free").checked;
     const kind = (document.querySelector("input[name=np-kind]:checked") || {}).value || "page";
+    const first = kind === "page" ? s.firstPhoto : null;
+    if (first) first.shows = $("ph-shows").value.trim();
     Object.assign(s, { creating: true, newError: "" });
     drawNew();
     try {
       const made = await call("POST", "/api/new", { title, allowFree, kind });
       await loadProjects();
       s.creating = false;
+      s.firstPhoto = null;
       if (dlg.open) dlg.close();
       await openProject(made.name);
-      if (idea) send("run", idea);
+      let photos;
+      // The project exists by now, so a photo that fails to arrive is said plainly and the building goes on without it.
+      if (first) try { photos = [(await addPhoto(made.name, first.blob, first.shows)).path]; } catch (err) { s.problem = `Your photo was not added: ${err.message}`; }
+      if (idea) send("run", idea, false, photos);
+      else if (photos) { s.attached = [{ path: photos[0], shows: first.shows }]; await sync(); }
     } catch (err) { Object.assign(s, { creating: false, newError: err.message }); drawNew(); }
+  }
+  /** What has been typed into the new-project form, to put back after it is redrawn. */
+  function keepNew() {
+    const was = [$("np-title").value, $("np-idea").value, $("np-free").checked, (document.querySelector("input[name=np-kind]:checked") || {}).id, $("ph-shows") ? $("ph-shows").value : null];
+    return () => { $("np-title").value = was[0]; $("np-idea").value = was[1]; $("np-free").checked = was[2]; if ($(was[3])) $(was[3]).checked = true; if ($("ph-shows") && was[4] !== null) $("ph-shows").value = was[4]; };
   }
   /** The form lives in a dialog once there are projects, and in the page before that. */
   function drawNew() {
-    if (dlg.open && $("new-project")) { const kept = [$("np-title").value, $("np-idea").value, $("np-free").checked, (document.querySelector("input[name=np-kind]:checked") || {}).id]; $("dlg-body").innerHTML = startForm(); $("np-title").value = kept[0]; $("np-idea").value = kept[1]; $("np-free").checked = kept[2]; if ($(kept[3])) $(kept[3]).checked = true; }
+    if (dlg.open && $("new-project")) { const kept = keepNew(); $("dlg-body").innerHTML = startForm(); kept(); }
+    else if ($("new-project")) { const kept = keepNew(); drawn.delete("feed"); render(); kept(); }
     else render();
   }
 
@@ -632,6 +719,25 @@
         Object.assign(s, { paired: false, me: null, projects: [], project: "", turns: [], status: null, newError: "" });
         render();
       } catch (err) { s.newError = err.message; show("Delete my account", leaveHtml()); }
+    } else if (e.target.id === "add-photo") {
+      if (s.adding) return;
+      const ph = s.photoNew;
+      ph.shows = $("ph-shows").value.trim();
+      const asked = s.project;
+      Object.assign(s, { adding: true, newError: "" });
+      show("Add your photo", photoForm());
+      try {
+        const added = await addPhoto(asked, ph.blob, ph.shows);
+        Object.assign(s, { adding: false, photoNew: null });
+        if (dlg.open) dlg.close();
+        if (asked !== s.project) return;
+        s.attached = [...s.attached.filter((a) => a.path !== added.path), { path: added.path, shows: added.shows }].slice(-6);
+        Object.assign(s, { mode: "run", side: "chat" });
+        await sync();
+        settledNow();
+        $("feed").scrollTop = $("feed").scrollHeight;
+        $("input").focus();
+      } catch (err) { Object.assign(s, { adding: false, newError: err.message }); show("Add your photo", photoForm()); }
     } else if (e.target.id === "new-project") create();
     else if (e.target.id === "runform") {
       if (s.running) return;
@@ -663,6 +769,9 @@
     const say = (text) => { s.mode = "run"; s.side = "chat"; render(); const i = $("input"); i.value = text; i.dispatchEvent(new Event("input", { bubbles: true })); i.focus(); };
     switch (d.act) {
       case "menu": s.menu = !s.menu; render(); return;
+      case "attach": s.menu = false; if (!$("new-project")) render(); picker.click(); return;
+      case "unattach": s.attached.splice(Number(d.i), 1); render(); return;
+      case "unattach-first": s.firstPhoto = null; drawNew(); return;
       case "mode": Object.assign(s, { mode: d.m, photo: d.photo === "1", menu: false }); render(); $("input").focus(); return;
       case "side": s.side = d.s; if (d.t) showTab(d.t); render(); return;
       case "tab": showTab(d.t); render(); return;

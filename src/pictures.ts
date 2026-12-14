@@ -154,6 +154,51 @@ export function pictureKind(data: Buffer): Picture["ext"] | undefined {
   return undefined;
 }
 
+/** The largest photo a person may add, in bytes and along a side. The web app shrinks a photo well under both before sending it. */
+export const MAX_OWN_PHOTO = 600 * 1024;
+const MAX_SIDE = 6000;
+
+/**
+ * Pure: a person's own JPEG photo, made safe to put on a public page, or
+ * undefined if it is not a JPEG that can be read. A phone writes where and
+ * when a photo was taken into the file, and often a small copy of the
+ * original; all of that is left out, because the person is about to publish
+ * it. Colour information is kept. The picture itself is not touched.
+ */
+export function cleanPhoto(data: Buffer): { data: Buffer; width: number; height: number } | undefined {
+  if (data.length > MAX_OWN_PHOTO || data[0] !== 0xff || data[1] !== 0xd8) return undefined;
+  const kept: Buffer[] = [data.subarray(0, 2)];
+  let width = 0;
+  let height = 0;
+  let at = 2;
+  while (at + 4 <= data.length) {
+    if (data[at] !== 0xff) return undefined;
+    const marker = data[at + 1] ?? 0;
+    // The picture data starts here and runs to the end.
+    if (marker === 0xda) {
+      if (width === 0) return undefined;
+      kept.push(data.subarray(at));
+      return { data: Buffer.concat(kept), width, height };
+    }
+    const size = data.readUInt16BE(at + 2);
+    const end = at + 2 + size;
+    if (size < 2 || end > data.length) return undefined;
+    const segment = data.subarray(at, end);
+    const startOfFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (startOfFrame) {
+      if (size < 8) return undefined;
+      height = data.readUInt16BE(at + 5);
+      width = data.readUInt16BE(at + 7);
+      if (width === 0 || height === 0 || width > MAX_SIDE || height > MAX_SIDE) return undefined;
+    }
+    const colour = (marker === 0xe2 && segment.subarray(4, 16).toString("latin1") === "ICC_PROFILE\0") || marker === 0xee;
+    const notes = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe;
+    if (!notes || colour) kept.push(segment);
+    at = end;
+  }
+  return undefined;
+}
+
 /** Why there are no photos, in words for the person who asked. */
 export class PhotoError extends Error {}
 

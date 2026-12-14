@@ -34,6 +34,10 @@ export interface FeedTurn {
   /** The change this produced, as the browser may see it. */
   result?: Record<string, unknown>;
   pictures?: { id: string; count: number; used: Record<string, string> };
+  /** The person's own picture, added rather than made here. */
+  own?: boolean;
+  /** Pictures in the project that were sent along with this message. */
+  attached?: string[];
   tries: Try[];
   spentUsd: number;
   seconds: number;

@@ -101,6 +101,15 @@ use another image model, set it in the config:
 "photos": { "model": "black-forest-labs/flux-3-image-klein", "usdEach": 0.009 }
 ```
 
+**Your own photos.** In the web app, **+** then **Add your own photo** takes a
+picture from the phone or computer, and a new project can start with one, so
+"use the photo attached" works from the first message. The photo is made
+smaller on the device before it is sent (a phone's 5 MB picture becomes about
+100 KB, which every visitor to the page would otherwise pay for), and the
+server removes what the camera wrote into it, such as where it was taken. The
+models that write pages cannot see a picture, so you are asked what it shows
+and they are told that in words. JPEG only, up to 30 pictures a project.
+
 `usdEach` is only for the budget check; what is recorded is what OpenRouter
 says it charged.
 

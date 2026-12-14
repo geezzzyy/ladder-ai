@@ -116,6 +116,11 @@ details ul { list-style: none; padding: 4px 0 0; }
 .send:hover:not(:disabled) { background: var(--brand); color: var(--on-brand); filter: brightness(1.12); }
 .chip { display: inline-flex; align-items: center; gap: 4px; margin: 2px 0 4px 6px; padding: 0 4px 0 12px; border-radius: 99px; background: var(--tint); font-size: 14px; font-weight: 600; }
 .chip .icon { width: 32px; height: 32px; }
+.chip > .i { width: 16px; height: 16px; margin-left: -4px; }
+.photo { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: center; }
+.photo img { width: 72px; height: 72px; border-radius: 12px; object-fit: cover; border: 1px solid var(--line); }
+.start .for-page .btn .i { width: 18px; height: 18px; vertical-align: -3px; margin-right: 4px; }
+.start:has(#np-kind-page:not(:checked)) .for-page { display: none; }
 .menu { position: absolute; left: 0; bottom: calc(100% + 6px); width: min(300px, 100%); padding: 6px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: 0 10px 30px rgba(15, 15, 40, 0.16); z-index: 5; }
 .fine { padding: 0 16px max(10px, env(safe-area-inset-bottom)); text-align: center; flex: none; }
 

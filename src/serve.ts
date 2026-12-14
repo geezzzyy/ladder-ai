@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { advance, Feeds, newTurn, settled, type FeedTurn } from "./feed.js";
 import { checkName, OPENS_CHECK } from "./pagecheck.js";
 import type { Rail } from "./rails.js";
 import { chargedIn, placeOf, PLACES, UNITS_PER_MAJOR, UNITS_PER_PAYABLE } from "./places.js";
-import { findPicture, PICTURE_TYPES } from "./pictures.js";
+import { cleanPhoto, findPicture, keepPictures, MAX_OWN_PHOTO, PICTURE_TYPES } from "./pictures.js";
 import { sendPreview, type PreviewSource } from "./preview.js";
 import { CHAT } from "./starter.js";
 import { RUN_INPUT_CHARS, RUN_SECONDS } from "./exec.js";
@@ -163,6 +163,10 @@ const MAX_PROJECTS_EACH = 12;
 const MAX_EXECS_PER_HOUR = 120;
 const MAX_FILES_LISTED = 300;
 const MAX_FILE_SHOWN = 200 * 1024;
+/** A project is a page or two: this many pictures of its own is plenty, and keeps one person from filling the disk. */
+const MAX_PICTURES_EACH = 30;
+const MAX_ATTACHED = 6;
+const PICTURE_PATH = /^pictures\/[a-z0-9][a-z0-9-]{0,80}\.(?:jpg|webp|png|svg)$/;
 const SIGN_INS_PER_HOUR = 12;
 const REPORTS_PER_HOUR = 5;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
@@ -366,13 +370,13 @@ export function createLadderServer(opts: ServeOptions): Server {
   const caller = (req: IncomingMessage): string => (publicUrl !== undefined ? String(req.headers["x-forwarded-for"] ?? "").split(",").pop()?.trim() : undefined) || req.socket.remoteAddress || "";
   const cookieFor = (token: string, seconds: number): string => `ladder_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${publicUrl?.protocol === "https:" ? "; Secure" : ""}`;
 
-  const readRaw = (req: IncomingMessage): Promise<Buffer> =>
+  const readRaw = (req: IncomingMessage, most = MAX_BODY, tooLarge = "That message is too large."): Promise<Buffer> =>
     new Promise((resolve, reject) => {
       let size = 0;
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => {
         size += c.length;
-        if (size > MAX_BODY) { reject(new BadRequest("That message is too large.")); req.destroy(); return; }
+        if (size > most) { reject(new BadRequest(tooLarge)); req.destroy(); return; }
         chunks.push(c);
       });
       req.on("end", () => resolve(Buffer.concat(chunks)));
@@ -716,6 +720,28 @@ export function createLadderServer(opts: ServeOptions): Server {
     }
 
     if (req.method !== "POST") return send(res, 404, { error: "Not found." });
+    if (route === "POST /api/add-photo") {
+      // The person's own photo. It arrives as the bytes themselves, with what it shows in the address, so nothing has to be unpacked.
+      const found = project(space, url.searchParams.get("project"));
+      if (!found || found[0] === CHAT) return send(res, 404, { error: "No such project." });
+      if (found[1].managed !== true || !found[1].verify.includes(OPENS_CHECK) || space.picturesDir === undefined) return send(res, 400, { error: "Photos can be added to web pages made here." });
+      const shows = (url.searchParams.get("shows") ?? "").replace(/\s+/g, " ").trim();
+      if (shows.length === 0 || shows.length > 120) return send(res, 400, { error: "Say what the photo shows, in a few words." });
+      if (jobs.has(keyOf(found[0]))) return send(res, 409, { error: "This project is being worked on. Add the photo when it finishes." });
+      const folder = join(found[1].path, "pictures");
+      if (existsSync(folder) && readdirSync(folder).length >= MAX_PICTURES_EACH) return send(res, 400, { error: `A project can hold up to ${MAX_PICTURES_EACH} pictures. Ask for one you no longer use to be removed first.` });
+      // Said before any of it is read, so that the person gets the reason and not a dropped connection.
+      if (Number(req.headers["content-length"]) > MAX_OWN_PHOTO) { res.setHeader("Connection", "close"); return send(res, 400, { error: "That photo is too large." }); }
+      const photo = cleanPhoto(await readRaw(req, MAX_OWN_PHOTO, "That photo is too large."));
+      if (photo === undefined) return send(res, 400, { error: "That could not be read as a photo. Use a JPEG picture." });
+      const set = keepPictures(space.picturesDir, found[0], shows, [{ ext: "jpg", data: photo.data }], new Date());
+      const used = await cliJson(space, ["use-picture", "--json", found[0], "--id", set.id, "--pick", "1"]);
+      if (typeof used.path !== "string") return send(res, 500, { error: "The photo could not be saved." });
+      const turn: FeedTurn = { ...newTurn(randomBytes(8).toString("hex"), "picture", true, shows, new Date()), status: "done", stage: "", text: "Your photo is in the project. Mention it in your next message, or put it on the page now.", pictures: { id: set.id, count: 1, used: { "1": used.path } }, own: true };
+      feeds.add(found[0], turn);
+      feeds.save(found[0]);
+      return send(res, 200, { path: used.path, shows, width: photo.width, height: photo.height });
+    }
     const body = await readJson(req);
     const found = project(space, body.project);
     if (route === "POST /api/stop") {
@@ -792,9 +818,15 @@ export function createLadderServer(opts: ServeOptions): Server {
       // One conversation per project, the same from every device.
       const thread = `web-${found[0]}`.slice(0, 64);
       const startTier = typeof body.startTier === "string" && NAME.test(body.startTier) ? body.startTier : undefined;
+      // Pictures sent along with the message. Only ones really in the project count, and what each shows is told
+      // to the model in words, because the models that write the page cannot look at a picture.
+      const attached = mode === "run" && Array.isArray(body.attached) ? [...new Set(body.attached.filter((a): a is string => typeof a === "string" && PICTURE_PATH.test(a) && existsSync(join(found[1].path, a))))].slice(0, MAX_ATTACHED) : [];
+      const showing = (path: string): string => feeds.turns(found[0]).find((t) => t.pictures !== undefined && Object.values(t.pictures.used).includes(path))?.task ?? "";
+      const told = attached.length === 0 ? task : `${task}\n\nAttached with this message, and already saved in the project: ${attached.map((a) => (showing(a) ? `${a} (it shows: ${showing(a)})` : a)).join("; ")}. Use ${attached.length === 1 ? "this picture" : "these pictures"} on the page as asked, by ${attached.length === 1 ? "that path" : "those paths"}, with alt text saying what ${attached.length === 1 ? "it shows" : "each shows"}. Do not draw a replacement or link to a picture from elsewhere.`;
       // Arguments are passed as a list, never through a shell, and options sit where the task text cannot be mistaken for one.
-      const args = [mode, "--json", ...(mode !== "picture" ? ["--thread", thread] : []), ...(mode === "run" && startTier !== undefined ? ["--start", startTier] : []), found[0], task, ...(mode === "run" && body.failingOk === true ? ["--failing-ok"] : []), ...(mode === "picture" && body.photo === true ? ["--photo"] : [])];
+      const args = [mode, "--json", ...(mode !== "picture" ? ["--thread", thread] : []), ...(mode === "run" && startTier !== undefined ? ["--start", startTier] : []), found[0], told, ...(mode === "run" && body.failingOk === true ? ["--failing-ok"] : []), ...(mode === "picture" && body.photo === true ? ["--photo"] : [])];
       const turn = newTurn(randomBytes(8).toString("hex"), mode, mode === "picture" && body.photo === true, task, new Date());
+      if (attached.length > 0) turn.attached = attached;
       const job: Job = { who, key: keyOf(found[0]), project: found[0], args, turn };
       jobs.set(job.key, job);
       feeds.add(found[0], turn);
@@ -905,7 +937,10 @@ export function createLadderServer(opts: ServeOptions): Server {
       // "null" and other unparseable origins (sandboxed frames, file pages) are refused, not crashed on.
       // Port included: another program on this computer (a site under development, say) is a different origin.
       const sameOrigin = origin === undefined || (URL.canParse(origin) && new URL(origin).host.toLowerCase() === (req.headers.host ?? "").toLowerCase());
-      if (!sameOrigin || !(req.headers["content-type"] ?? "").startsWith("application/json")) { send(res, 403, { error: "Refused." }); return; }
+      // A photo is the one thing sent as itself. Like JSON, its kind is one a form cannot send, and a page elsewhere cannot send without asking first.
+      const kind = req.headers["content-type"] ?? "";
+      const expected = url.pathname === "/api/add-photo" ? kind === "image/jpeg" : kind.startsWith("application/json");
+      if (!sameOrigin || !expected) { send(res, 403, { error: "Refused." }); return; }
     }
 
     if (url.pathname.startsWith("/api/")) {

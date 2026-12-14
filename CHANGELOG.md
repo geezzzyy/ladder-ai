@@ -2,6 +2,12 @@
 
 ## 0.6.0
 
+### Your own photos
+
+- **Add your own photo** under the **+** button, and on the new-project form, so a first message can say "use the photo attached". A real photo of the food, the shop or the work does more for a small business page than any drawing.
+- The photo is shrunk on the device before it is sent, and the server strips what the camera wrote into the file (location, date, phone model) before it is saved, because the page it goes on is public.
+- You say what the photo shows. The models that build pages cannot look at pictures, so they are told in words, and use it for the alt text.
+
 The name is now **Ladder AI**. The command is still `ladder`.
 
 A new web app, website and look:
